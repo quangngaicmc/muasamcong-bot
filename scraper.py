@@ -500,11 +500,11 @@ def push_new(sh, tab, rows, headers):
   new = [r for r in rows if r["Mã TBMT"] not in existing]
   if not new:
     print(f"   ☁️ {tab}: không có gói mới.")
-    return 0
+    return []
   values = [[str(r.get(c, "")) for c in header] for r in new]
   ws.insert_rows(values, row=2, value_input_option="USER_ENTERED")
   print(f"   ☁️ {tab}: chèn {len(new)} gói mới lên đầu sheet.")
-  return len(new)
+  return new
 
 
 def write_log(sh, row):
@@ -527,8 +527,104 @@ def save_excel(all_rows, mobi_rows, hn_rows):
 
 
 # ==============================================================================
-# 7. MAIN
+# 8. MAIN
 # ==============================================================================
+# ==============================================================================
+# 7. BÁO CÁO TELEGRAM (chỉ gửi khi có gói MobiFone / Hữu Nhân MỚI hoặc khi lỗi)
+# ==============================================================================
+TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TG_CHAT_IDS = [c.strip() for c in os.getenv("TELEGRAM_CHAT_ID", "").split(",") if c.strip()]
+TG_MAX_PER_GROUP = int(os.getenv("TG_MAX_PER_GROUP", "15"))
+
+
+def _tg(method, **params):
+  import requests
+  r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/{method}", json=params, timeout=30)
+  return r.json()
+
+
+def _tg_chat_ids():
+  """Chưa khai TELEGRAM_CHAT_ID -> lấy chat đã nhắn /start cho bot trong 24h qua."""
+  if TG_CHAT_IDS:
+    return TG_CHAT_IDS
+  ids = []
+  for u in _tg("getUpdates").get("result", []):
+    chat = (u.get("message") or u.get("my_chat_member") or {}).get("chat") or {}
+    if chat.get("id") and str(chat["id"]) not in ids:
+      ids.append(str(chat["id"]))
+      print(f"   📱 Tìm thấy chat Telegram: {chat['id']} ({chat.get('title') or chat.get('first_name', '')})"
+            " -> nên lưu vào secret TELEGRAM_CHAT_ID")
+  return ids
+
+
+def _esc(s):
+  return str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _fmt_item(i, r, extra_key):
+  qng = "📍 " if r.get("Quảng Ngãi") else ""
+  ten = _esc(r.get("Tên gói thầu", ""))[:180]
+  link = r.get("Link chi tiết", "")
+  title = f'<a href="{_esc(link)}">{ten}</a>' if link.startswith("http") else ten
+  return (f"{i}. {qng}{title}\n"
+          f"   🏛 {_esc(r.get('Chủ đầu tư'))[:90]}\n"
+          f"   ⏰ Đóng thầu: {_esc(r.get('Đóng thầu'))} | {r.get('Điểm phù hợp', '')}\n"
+          f"   🏷 {_esc(r.get(extra_key))[:120]}")
+
+
+def _section(title, rows, extra_key):
+  if not rows:
+    return []
+  rows = sorted(rows, key=lambda r: (bool(r.get("Quảng Ngãi")), len(r.get("Điểm phù hợp", ""))),
+                reverse=True)
+  parts = [f"<b>{title} – {len(rows)} gói mới</b>"]
+  parts += [_fmt_item(i, r, extra_key) for i, r in enumerate(rows[:TG_MAX_PER_GROUP], 1)]
+  if len(rows) > TG_MAX_PER_GROUP:
+    parts.append(f"… và {len(rows) - TG_MAX_PER_GROUP} gói khác (xem Google Sheet).")
+  return parts
+
+
+def notify_telegram(new_mobi, new_hn, n_all, error=None):
+  if not TG_TOKEN:
+    return
+  try:
+    chat_ids = _tg_chat_ids()
+    if not chat_ids:
+      print("   ⚠️ Telegram: chưa có chat nào. Hãy nhắn /start cho bot rồi chạy lại.")
+      return
+    if error:
+      blocks = [f"❌ <b>Bot muasamcong lỗi</b> lúc {datetime.now():%H:%M %d/%m}\n{_esc(error)}"]
+    elif not new_mobi and not new_hn:
+      return  # không có gói phù hợp mới -> không làm phiền
+    else:
+      blocks = [f"📢 <b>GÓI THẦU MỚI</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
+                f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}\n"
+                "📍 = trên địa bàn Quảng Ngãi"]
+      blocks += _section("📱 MOBIFONE", new_mobi, "Nhóm giải pháp MobiFone")
+      blocks += _section("🛠 HỮU NHÂN", new_hn, "Ngành nghề Hữu Nhân (mã ngành)")
+    # Ghép thành các tin nhắn <= 4000 ký tự
+    # Telegram giới hạn 4096 ký tự HIỂN THỊ (link trong thẻ <a> không tính)
+    vis = lambda t: len(re.sub(r"<[^>]+>", "", t))
+    msgs, cur = [], ""
+    for b in blocks:
+      if cur and vis(cur) + vis(b) + 2 > 3800:
+        msgs.append(cur)
+        cur = ""
+      cur += b + "\n\n"
+    if cur.strip():
+      msgs.append(cur)
+    for cid in chat_ids:
+      for m in msgs:
+        res = _tg("sendMessage", chat_id=cid, text=m, parse_mode="HTML",
+                  disable_web_page_preview=True)
+        if not res.get("ok"):
+          print(f"   ⚠️ Telegram lỗi ({cid}): {res.get('description')}")
+        time.sleep(1)
+    print(f"   📨 Đã gửi {len(msgs)} tin Telegram tới {len(chat_ids)} chat.")
+  except Exception as e:
+    print(f"   ⚠️ Không gửi được Telegram: {e}")
+
+
 def main():
   started = datetime.now().strftime("%d/%m/%Y %H:%M")
   raw, error = scrape()
@@ -539,18 +635,21 @@ def main():
     print(f"📂 Excel: {save_excel(all_rows, mobi_rows, hn_rows)}")
 
   n_all = n_mobi = n_hn = 0
+  new_mobi, new_hn = [], []
   sh = open_spreadsheet()
   if sh is not None:
     print("\n☁️ Đồng bộ Google Sheets...")
     if all_rows:
-      n_all = push_new(sh, TAB_ALL, all_rows, COLS_BASE)
-      n_mobi = push_new(sh, TAB_MOBI, mobi_rows, COLS_MOBI)
-      n_hn = push_new(sh, TAB_HN, hn_rows, COLS_HN)
+      n_all = len(push_new(sh, TAB_ALL, all_rows, COLS_BASE))
+      new_mobi = push_new(sh, TAB_MOBI, mobi_rows, COLS_MOBI)
+      new_hn = push_new(sh, TAB_HN, hn_rows, COLS_HN)
+      n_mobi, n_hn = len(new_mobi), len(new_hn)
     status = "OK" if not error else f"LỖI: {error}"
     if not all_rows and not error:
       status = "OK - không có gói trong khoảng ngày"
     write_log(sh, [started, len(all_rows), n_all, n_mobi, n_hn, status])
 
+  notify_telegram(new_mobi, new_hn, n_all, error if not all_rows else None)
   print(f"\n🏁 Hoàn tất. Mới: {n_all} (Tất cả) / {n_mobi} (MobiFone) / {n_hn} (Hữu Nhân)")
   if error and not all_rows:
     sys.exit(1)  # báo đỏ trên GitHub Actions để biết lần chạy hỏng

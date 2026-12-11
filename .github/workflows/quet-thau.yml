@@ -21,6 +21,8 @@ jobs:
       TZ: Asia/Ho_Chi_Minh
       GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
       SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       DAYS_BACK: "2"
       LIMIT_PAGES: "40"
     steps:
