@@ -1,0 +1,58 @@
+name: Quét gói thầu muasamcong (MobiFone & Hữu Nhân)
+
+on:
+  schedule:
+    # 2 giờ/lần (giờ UTC; phút 07 để tránh giờ cao điểm của GitHub)
+    - cron: "7 */2 * * *"
+  workflow_dispatch:   # cho phép bấm "Run workflow" chạy tay
+
+concurrency:
+  group: quet-thau
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # chỉ dùng cho bước giữ lịch chạy bên dưới
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Ho_Chi_Minh
+      GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+      DAYS_BACK: "2"
+      LIMIT_PAGES: "40"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Cài thư viện
+        run: pip install -r requirements.txt
+
+      - name: Quét & đồng bộ Google Sheets
+        run: python scraper.py
+
+      - name: Lưu file Excel / ảnh lỗi (giữ 7 ngày)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ket-qua-${{ github.run_number }}
+          path: output/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Giữ lịch chạy (GitHub tự tắt lịch nếu repo công khai 60 ngày không có commit)
+        if: github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt 3888000 ]; then   # quá 45 ngày
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            date '+%d/%m/%Y %H:%M' > .keepalive
+            git add .keepalive && git commit -m "Giữ lịch chạy tự động" && git push
+          fi

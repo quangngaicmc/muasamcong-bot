@@ -1,0 +1,5 @@
+selenium>=4.25
+gspread>=6.1
+google-auth>=2.30
+pandas>=2.2
+openpyxl>=3.1

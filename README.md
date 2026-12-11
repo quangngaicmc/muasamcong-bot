@@ -1,0 +1,34 @@
+# Tra cứu gói thầu muasamcong – MobiFone & Hữu Nhân
+
+Tự động quét Hệ thống mạng đấu thầu quốc gia **2 giờ/lần** trên GitHub Actions,
+ghi gói mới lên Google Sheets (4 tab):
+
+| Tab | Nội dung |
+|---|---|
+| Tất cả gói thầu | Mọi gói đăng trong 2 ngày gần nhất |
+| Gợi ý cho MobiFone (tab cũ, giữ lịch sử) | Gói khớp nhóm: Viễn thông & kênh truyền · CĐS & chính quyền số · Cloud & ATTT · Thiết bị mạng & hạ tầng trạm |
+| Hữu Nhân có thể cung cấp | Gói khớp 11 ngành nghề ĐKKD (4652, 4651, 4659, 4642, 4740, 4223, 4321, 3314, 6220, 6290, 8559) |
+| Nhật ký chạy | Thời gian, số gói, trạng thái từng lần chạy |
+
+Gói mới chèn lên đầu sheet; cột "Quảng Ngãi" đánh dấu ✅ gói trên địa bàn.
+
+## Cài đặt (1 lần)
+
+1. **Google Cloud**: tạo Service Account, bật *Google Sheets API* và *Google Drive API*, tải khóa JSON.
+2. **Google Sheet**: bấm *Chia sẻ* → thêm email service account (dạng `...@...iam.gserviceaccount.com`) quyền **Người chỉnh sửa**.
+3. **GitHub**: tạo repo, tải toàn bộ thư mục này lên (không tải `credentials.json`).
+4. Repo → *Settings → Secrets and variables → Actions → New repository secret*:
+   - `GOOGLE_CREDENTIALS`: dán **toàn bộ nội dung** file JSON.
+   - `SPREADSHEET_ID`: ID của Google Sheet (đoạn giữa `/d/` và `/edit` trong link).
+5. Tab *Actions* → chọn workflow → **Run workflow** để chạy thử lần đầu.
+
+## Tùy chỉnh
+- Tần suất: sửa `cron` trong `.github/workflows/quet-thau.yml`.
+- Số ngày quét lùi / số trang: `DAYS_BACK`, `LIMIT_PAGES` trong cùng file.
+- Từ khóa: `MOBI_GROUPS`, `HN_GROUPS`, `HN_EXCLUDE` trong `scraper.py`.
+
+## Chạy trên máy tính
+```
+pip install -r requirements.txt
+python scraper.py        # đặt credentials.json cạnh scraper.py
+```
