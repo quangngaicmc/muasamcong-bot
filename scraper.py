@@ -547,8 +547,14 @@ def _tg_chat_ids():
   """Chưa khai TELEGRAM_CHAT_ID -> lấy chat đã nhắn /start cho bot trong 24h qua."""
   if TG_CHAT_IDS:
     return TG_CHAT_IDS
+  me = _tg("getMe")
+  print(f"   🤖 Bot Telegram: @{me.get('result', {}).get('username')}" if me.get("ok")
+        else f"   ⚠️ Token Telegram không hợp lệ: {me.get('description')}")
+  upd = _tg("getUpdates")
+  if not upd.get("ok"):
+    print(f"   ⚠️ getUpdates lỗi: {upd.get('description')}")
   ids = []
-  for u in _tg("getUpdates").get("result", []):
+  for u in upd.get("result", []):
     chat = (u.get("message") or u.get("my_chat_member") or {}).get("chat") or {}
     if chat.get("id") and str(chat["id"]) not in ids:
       ids.append(str(chat["id"]))
@@ -595,7 +601,10 @@ def notify_telegram(new_mobi, new_hn, n_all, error=None):
     if error:
       blocks = [f"❌ <b>Bot muasamcong lỗi</b> lúc {datetime.now():%H:%M %d/%m}\n{_esc(error)}"]
     elif not new_mobi and not new_hn:
-      return  # không có gói phù hợp mới -> không làm phiền
+      if os.getenv("RUN_EVENT") != "workflow_dispatch":
+        return  # chạy theo lịch, không có gói phù hợp mới -> không làm phiền
+      blocks = [f"✅ <b>Bot muasamcong hoạt động bình thường</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
+                f"Lần quét này có {n_all} gói mới, chưa có gói MobiFone/Hữu Nhân mới."]
     else:
       blocks = [f"📢 <b>GÓI THẦU MỚI</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
                 f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}\n"

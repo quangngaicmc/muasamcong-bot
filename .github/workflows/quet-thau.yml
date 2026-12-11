@@ -23,6 +23,7 @@ jobs:
       SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      RUN_EVENT: ${{ github.event_name }}
       DAYS_BACK: "2"
       LIMIT_PAGES: "40"
     steps:
