@@ -5,7 +5,7 @@ on:
     # 2 giờ/lần, phút 17 (giờ UTC = giờ VN - 7)
     # Giờ VN: 1:17, 3:17, 5:17, 7:17, 9:17, 11:17, 13:17, 15:17, 17:17, 19:17, 21:17, 23:17
     - cron: "17 */2 * * *"
-  workflow_dispatch:   # cho phép bấm "Run workflow" chạy tay
+  workflow_dispatch:   # cho phép bấm "Run workflow" chạy  tay
 
 concurrency:
   group: quet-thau
