@@ -5,7 +5,12 @@ on:
     # 2 giờ/lần, phút 17 (giờ UTC = giờ VN -  7)
     # Giờ VN: 1:17, 3:17, 5:17, 7:17, 9:17, 11:17, 13:17, 15:17, 17:17, 19:17, 21:17, 23:17
     - cron: "17 */2 * * *"
-  workflow_dispatch:   # cho phép bấm "Run workflow" chạy  tay
+  workflow_dispatch:   # chạy tay, hoặc do lịch ngoài (cron-job.org) gọi với nguon=lich
+    inputs:
+      nguon:
+        description: "Nguồn kích hoạt (tay | lich)"
+        required: false
+        default: "tay"
 
 concurrency:
   group: quet-thau
@@ -24,7 +29,7 @@ jobs:
       SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      RUN_EVENT: ${{ github.event_name }}
+      RUN_EVENT: ${{ (github.event_name == 'workflow_dispatch' && inputs.nguon != 'lich') && 'workflow_dispatch' || 'schedule' }}
       DAYS_BACK: "2"
       LIMIT_PAGES: "40"
     steps:
@@ -51,7 +56,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Giữ lịch chạy (GitHub tự tắt lịch nếu repo công khai 60 ngày không có commit)
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.nguon == 'lich'
         run: |
           last=$(git log -1 --format=%ct)
           if [ $(( $(date +%s) - last )) -gt 3888000 ]; then   # quá 45 ngày
