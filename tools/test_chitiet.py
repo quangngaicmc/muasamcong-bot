@@ -26,4 +26,8 @@ for r in k + y:
   print("\n====", r["Loại"], r["Mã TBMT"], r["Tên gói thầu"][:100])
   for c in ["Địa điểm", "Quảng Ngãi", "Đóng thầu", "Dự toán", "Hình thức LCNT", S.DETAIL_KEY, "_hot", "_file"]:
     print(f"   {c}: {r.get(c)}")
+# In nội dung trang KHLCNT đầu tiên để xem trường địa điểm
+if k:
+  d = S.setup_driver(); d.get(k[0]["Link chi tiết"]); import time; time.sleep(15)
+  print("\n=== BODY KHLCNT ===\n" + d.find_element(S.By.TAG_NAME, "body").text[600:3500]); d.quit()
 print("\nFile tải về:", os.listdir(S.DOWNLOAD_DIR) if os.path.isdir(S.DOWNLOAD_DIR) else [])

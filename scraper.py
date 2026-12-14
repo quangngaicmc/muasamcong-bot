@@ -287,6 +287,11 @@ def setup_driver():
   })
   driver = webdriver.Chrome(options=options)
   driver.set_page_load_timeout(90)
+  try:
+    driver.execute_cdp_cmd("Browser.setDownloadBehavior",
+                           {"behavior": "allow", "downloadPath": os.path.abspath(DOWNLOAD_DIR)})
+  except Exception:
+    pass
   driver.execute_cdp_cmd(
       "Page.addScriptToEvaluateOnNewDocument",
       {"source": "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"},
@@ -330,6 +335,11 @@ def get_block(label, text, n=2):
   return ""
 
 
+def _money(text):
+  m = re.search(r"(Dự toán mua sắm|Tổng mức đầu tư|Giá gói thầu)\s*:\s*([\d\.]+\s*VND)", text)
+  return m.group(2) if m else ""
+
+
 def parse_item(item, mode):
   cfg = MODES[mode]
   full = item.text
@@ -358,7 +368,7 @@ def parse_item(item, mode):
       "Ngày đăng": get_v(cfg["date"], full),
       "Đóng thầu": "",
       "Địa điểm": get_v("Địa điểm", full) if "Địa điểm" in full else "",
-      "Dự toán": get_v("Dự toán mua sắm", full) if "Dự toán mua sắm" in full else "",
+      "Dự toán": _money(full),
       "Link chi tiết": link,
   }
   if mode == "TBMT":
@@ -540,10 +550,13 @@ def _wait_download(before, timeout=30):
 
 def _click_text_and_download(driver, text):
   before = set(os.listdir(DOWNLOAD_DIR))
+  # chọn phần tử SÂU NHẤT có đúng chữ đó (tránh bấm vào khung bao ngoài)
   ok = driver.execute_script(
-      """const t=arguments[0];const el=[...document.querySelectorAll('a,button,span,div,p,td,li')]
-        .find(e=>e.offsetParent&&(e.innerText||'').trim()===t);
-        if(!el) return false; el.scrollIntoView({block:'center'}); el.click(); return true;""", text)
+      """const t=arguments[0];const ms=[...document.querySelectorAll('a,button,span,div,p,td,li')]
+        .filter(e=>e.offsetParent&&(e.innerText||'').trim()===t);
+        const el=ms.find(e=>!ms.some(o=>o!==e&&e.contains(o)));
+        if(!el) return false; el.scrollIntoView({block:'center'});
+        const c=el.closest('a,button')||el; c.click(); return true;""", text)
   if not ok:
     return None
   return _wait_download(before)
@@ -583,7 +596,8 @@ def enrich_detail(driver, row):
   time.sleep(1.5)
   body = driver.find_element(By.TAG_NAME, "body").text
   upd = {}
-  dia_diem = get_block("Địa điểm thực hiện", body, 1)
+  dia_diem = (get_block("Địa điểm thực hiện", body, 1) or get_block("Địa điểm", body, 1)
+              or get_block("Địa chỉ", body, 1))
   if dia_diem:
     upd["Địa điểm"] = dia_diem
   if loai == "KHLCNT":
