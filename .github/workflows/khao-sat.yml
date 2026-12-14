@@ -1,6 +1,9 @@
 name: Khảo sát chế độ tìm kiếm (chạy tay)
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        default: khao_sat.py
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -14,7 +17,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python tools/khao_sat.py
+      - run: python tools/${{ inputs.script }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
