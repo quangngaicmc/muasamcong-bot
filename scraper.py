@@ -47,6 +47,8 @@ PAGE_WAIT = 5
 EARLY_STOP_OLD_PAGES = 2
 SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "").strip()  # đặt trong GitHub Secret
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "output")
+DOWNLOAD_DIR = os.path.join(OUTPUT_DIR, "files")
+ENRICH_MAX = int(os.getenv("ENRICH_MAX", "40"))  # số YCBG/KHLCNT mới mở trang chi tiết mỗi lần
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 LOCAL_CREDS_FILE = os.getenv("GOOGLE_CREDS_FILE", "credentials.json")
 GSHEET_SCOPES = [
@@ -64,8 +66,9 @@ COLS_BASE = [
     "Đóng thầu", "Địa điểm", "Quảng Ngãi", "Link chi tiết", "Ngày phát hiện",
     "Dự toán",
 ]
-COLS_MOBI = COLS_BASE + ["Điểm phù hợp", "Nhóm giải pháp MobiFone"]
-COLS_HN = COLS_BASE + ["Điểm phù hợp", "Ngành nghề Hữu Nhân (mã ngành)"]
+COLS_DETAIL = ["Hình thức LCNT", "Chi tiết (QĐ phê duyệt / hạn báo giá / gói liên quan)"]
+COLS_MOBI = COLS_BASE + ["Điểm phù hợp", "Nhóm giải pháp MobiFone"] + COLS_DETAIL
+COLS_HN = COLS_BASE + ["Điểm phù hợp", "Ngành nghề Hữu Nhân (mã ngành)"] + COLS_DETAIL
 
 
 # ==============================================================================
@@ -276,6 +279,12 @@ def setup_driver():
       "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
       " (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   )
+  os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+  options.add_experimental_option("prefs", {
+      "download.default_directory": os.path.abspath(DOWNLOAD_DIR),
+      "download.prompt_for_download": False,
+      "plugins.always_open_pdf_externally": True,
+  })
   driver = webdriver.Chrome(options=options)
   driver.set_page_load_timeout(90)
   driver.execute_cdp_cmd(
@@ -510,6 +519,139 @@ def scrape():
 
 
 # ==============================================================================
+# 4b. MỞ TRANG CHI TIẾT YCBG / KHLCNT (địa điểm, QĐ phê duyệt, hình thức LCNT, hạn báo giá, file)
+# ==============================================================================
+HINH_THUC_RE = re.compile(r"(Chỉ định thầu rút gọn|Chỉ định thầu|Đấu thầu rộng rãi|Đấu thầu hạn chế|"
+                          r"Chào hàng cạnh tranh|Mua sắm trực tiếp|Tự thực hiện|Đàm phán giá|"
+                          r"Lựa chọn nhà thầu trong trường hợp đặc biệt|Tham gia thực hiện của cộng đồng)")
+DETAIL_KEY = COLS_DETAIL[1]
+
+
+def _wait_download(before, timeout=30):
+  end = time.time() + timeout
+  while time.time() < end:
+    now = set(os.listdir(DOWNLOAD_DIR))
+    new = [f for f in now - before if not f.endswith((".crdownload", ".tmp"))]
+    if new and not any(f.endswith(".crdownload") for f in now):
+      return os.path.join(DOWNLOAD_DIR, sorted(new)[0])
+    time.sleep(1)
+  return None
+
+
+def _click_text_and_download(driver, text):
+  before = set(os.listdir(DOWNLOAD_DIR))
+  ok = driver.execute_script(
+      """const t=arguments[0];const el=[...document.querySelectorAll('a,button,span,div,p,td,li')]
+        .find(e=>e.offsetParent&&(e.innerText||'').trim()===t);
+        if(!el) return false; el.scrollIntoView({block:'center'}); el.click(); return true;""", text)
+  if not ok:
+    return None
+  return _wait_download(before)
+
+
+def _packages(driver):
+  """Bảng 'Danh sách gói thầu' của KHLCNT -> list dict(ten, gia, hinh_thuc, bat_dau, tbmt)."""
+  rows = driver.execute_script(
+      """return [...document.querySelectorAll('table tr')].map(tr=>[...tr.querySelectorAll('td')]
+          .map(td=>(td.innerText||'').trim())).filter(c=>c.length>=6);""") or []
+  out = []
+  for cells in rows:
+    ht = next((c for c in cells if HINH_THUC_RE.fullmatch(c) or HINH_THUC_RE.match(c)), "")
+    if not ht:
+      continue
+    gia = next((c for c in cells if re.fullmatch(r"\d{1,3}(\.\d{3})+", c)), "")
+    bat_dau = next((c for c in cells if re.match(r"(Quý|Tháng)\s", c)), "")
+    ten = cells[2] if len(cells) > 2 else ""
+    tom_tat = cells[3] if len(cells) > 3 else ""
+    out.append({"ten": ten, "tom_tat": tom_tat, "gia": gia, "hinh_thuc": HINH_THUC_RE.match(ht).group(1),
+                "bat_dau": bat_dau, "tbmt": "Đã có TBMT" if "Đã có TBMT" in cells else ""})
+  return out
+
+
+def enrich_detail(driver, row):
+  """Mở link chi tiết, trả dict cập nhật cho row."""
+  loai = row.get("Loại")
+  marker = "Mã KHLCNT" if loai == "KHLCNT" else "Mã yêu cầu báo giá"
+  driver.get(row["Link chi tiết"])
+  end = time.time() + 35
+  body = ""
+  while time.time() < end:
+    body = driver.find_element(By.TAG_NAME, "body").text
+    if marker in body and ("Địa điểm" in body or "Danh sách gói thầu" in body):
+      break
+    time.sleep(1.5)
+  time.sleep(1.5)
+  body = driver.find_element(By.TAG_NAME, "body").text
+  upd = {}
+  dia_diem = get_block("Địa điểm thực hiện", body, 1)
+  if dia_diem:
+    upd["Địa điểm"] = dia_diem
+  if loai == "KHLCNT":
+    so_qd = get_block("Số quyết định phê duyệt", body, 1)
+    ngay_qd = get_block("Ngày phê duyệt", body, 1)
+    file_qd = get_block("Quyết định phê duyệt", body, 1)
+    pk = _packages(driver)
+    rel = [p for p in pk if classify(_norm(p["ten"] + " " + p["tom_tat"]), MOBI_C)
+           or classify(_norm(p["ten"] + " " + p["tom_tat"]), HN_C)] or pk
+    rel = rel[:3]
+    hts = list(dict.fromkeys(p["hinh_thuc"] for p in rel))
+    upd["Hình thức LCNT"] = "; ".join(hts)
+    parts = []
+    if so_qd:
+      parts.append(f"QĐ {so_qd}" + (f" ngày {ngay_qd}" if ngay_qd else ""))
+    for p in rel:
+      gia = f"{p['gia']} đ" if p["gia"] else ""
+      parts.append(" – ".join(x for x in [p["ten"][:120], gia, p["hinh_thuc"], p["bat_dau"], p["tbmt"]] if x))
+    if len(pk) > len(rel):
+      parts.append(f"(KH có {len(pk)} gói)")
+    upd[DETAIL_KEY] = " | ".join(parts)
+    upd["_hot"] = any(h.startswith("Chỉ định thầu") for h in hts)
+    if re.search(r"\.(pdf|docx?|xlsx?|rar|zip)$", file_qd or "", re.I):
+      f = _click_text_and_download(driver, file_qd)
+      if f:
+        upd["_file"] = f
+  elif loai == "YCBG":
+    han = get_block("Thời hạn tiếp nhận báo giá", body, 1)
+    m = re.search(r"trước ngày (\d{1,2}/\d{1,2}/\d{4})", han)
+    if m:
+      upd["Đóng thầu"] = f"Trước {m.group(1)}"
+    ht = get_block("Hình thức tiếp nhận báo giá", body, 1)
+    upd[DETAIL_KEY] = " | ".join(x for x in [f"Nhận báo giá: {han}" if han else "",
+                                              f"Hình thức: {ht}" if ht else ""] if x)
+    f = _click_text_and_download(driver, "Tải yêu cầu báo giá")
+    if f:
+      upd["_file"] = f
+  where = _norm(f"{upd.get('Địa điểm', row.get('Địa điểm', ''))} {row.get('Chủ đầu tư', '')}")
+  upd["Quảng Ngãi"] = "✅" if _hits(where, QNG_C) else ""
+  return upd
+
+
+def enrich_rows(candidates, row_lists):
+  """candidates: list row (YCBG/KHLCNT mới). Cập nhật vào mọi row cùng mã trong row_lists."""
+  if not candidates:
+    return 0
+  driver = setup_driver()
+  done = 0
+  try:
+    for row in candidates[:ENRICH_MAX]:
+      try:
+        upd = enrich_detail(driver, row)
+      except Exception as e:
+        print(f"   ⚠️ Chi tiết {row['Mã TBMT']}: {e.__class__.__name__}")
+        continue
+      for lst in row_lists:
+        for r in lst:
+          if r["Mã TBMT"] == row["Mã TBMT"]:
+            r.update(upd)
+      done += 1
+      print(f"   🔎 {row['Loại']} {row['Mã TBMT']}: {upd.get('Địa điểm', '?')}"
+            f"{' 🔥' if upd.get('_hot') else ''}{' 📎' if upd.get('_file') else ''}")
+  finally:
+    driver.quit()
+  return done
+
+
+# ==============================================================================
 # 5. PHÂN LOẠI
 # ==============================================================================
 def process(raw):
@@ -609,6 +751,17 @@ def push_new(sh, tab, rows, headers):
   return new
 
 
+def existing_codes(sh, tab):
+  import gspread
+  try:
+    ws = sh.worksheet(tab)
+  except gspread.exceptions.WorksheetNotFound:
+    return set()
+  header = ws.row_values(1)
+  col = header.index("Mã TBMT") + 1 if "Mã TBMT" in header else 1
+  return {v.strip() for v in ws.col_values(col)[1:] if v.strip()}
+
+
 def write_log(sh, row):
   ws = get_ws(sh, TAB_LOG, 8)
   if not ws.row_values(1):
@@ -676,24 +829,70 @@ def _fmt_item(i, r, extra_key):
   link = r.get("Link chi tiết", "")
   title = f'<a href="{_esc(link)}">{ten}</a>' if link.startswith("http") else ten
   han = r.get("Đóng thầu", "")
-  han = han if r.get("Loại") in ("YCBG", "KHLCNT") else f"Hạn: {han}"
+  if r.get("Loại") == "YCBG":
+    han = f"Hạn báo giá: {han.replace('Trước ', 'trước ')}"
+  elif r.get("Loại") != "KHLCNT":
+    han = f"Hạn: {han}"
+  hot = "🔥 " if r.get("_hot") else ""
+  ct = r.get(DETAIL_KEY, "")
+  ct_line = f"\n   📄 {_esc(ct)[:300]}" if ct and r.get("Loại") == "KHLCNT" else ""
+  noi = f" – {_esc(r.get('Địa điểm'))[:40]}" if r.get("Địa điểm") and r.get("Loại") in ("YCBG", "KHLCNT") else ""
   dt = f" | 💰 {_esc(r.get('Dự toán'))}" if r.get("Dự toán") else ""
-  return (f"{i}. {qng}<b>{loai}</b>{title}\n"
-          f"   🏛 {_esc(r.get('Chủ đầu tư'))[:90]}\n"
-          f"   ⏰ {_esc(han)}{dt} | {r.get('Điểm phù hợp', '')}\n"
+  return (f"{i}. {hot}{qng}<b>{loai}</b>{title}\n"
+          f"   🏛 {_esc(r.get('Chủ đầu tư'))[:90]}{noi}\n"
+          f"   ⏰ {_esc(han)}{dt} | {r.get('Điểm phù hợp', '')}{ct_line}\n"
           f"   🏷 {_esc(r.get(extra_key))[:120]}")
 
 
 def _section(title, rows, extra_key):
   if not rows:
     return []
-  rows = sorted(rows, key=lambda r: (bool(r.get("Quảng Ngãi")), len(r.get("Điểm phù hợp", ""))),
-                reverse=True)
+  rows = sorted(rows, key=lambda r: (bool(r.get("Quảng Ngãi")), bool(r.get("_hot")),
+                                    len(r.get("Điểm phù hợp", ""))), reverse=True)
   parts = [f"<b>{title} – {len(rows)} gói mới</b>"]
   parts += [_fmt_item(i, r, extra_key) for i, r in enumerate(rows[:TG_MAX_PER_GROUP], 1)]
   if len(rows) > TG_MAX_PER_GROUP:
     parts.append(f"… và {len(rows) - TG_MAX_PER_GROUP} gói khác (xem Google Sheet).")
   return parts
+
+
+TG_SEND_FILES = os.getenv("TG_SEND_FILES", "qng_hot")  # qng_hot | all | none
+TG_MAX_FILES = int(os.getenv("TG_MAX_FILES", "10"))
+
+
+def _send_files(chat_ids, rows):
+  """Gửi file QĐ phê duyệt / yêu cầu báo giá đã tải về."""
+  import requests
+  if TG_SEND_FILES == "none":
+    return
+  seen, picks = set(), []
+  for r in sorted(rows, key=lambda r: (bool(r.get("Quảng Ngãi")), bool(r.get("_hot"))), reverse=True):
+    f = r.get("_file")
+    if not f or r["Mã TBMT"] in seen or not os.path.exists(f):
+      continue
+    if TG_SEND_FILES == "qng_hot" and not (r.get("Quảng Ngãi") or r.get("_hot")):
+      continue
+    seen.add(r["Mã TBMT"])
+    picks.append(r)
+  sent = 0
+  for r in picks[:TG_MAX_FILES]:
+    cap = (f"{'🔥 ' if r.get('_hot') else ''}{'📍 ' if r.get('Quảng Ngãi') else ''}[{r.get('Loại')}] "
+           f"{r['Mã TBMT']}\n{r.get('Tên gói thầu', '')[:300]}\n🏛 {r.get('Chủ đầu tư', '')[:100]}")
+    for cid in chat_ids:
+      try:
+        with open(r["_file"], "rb") as fh:
+          res = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument",
+                              data={"chat_id": cid, "caption": cap[:1000]},
+                              files={"document": (os.path.basename(r["_file"]), fh)}, timeout=60).json()
+        if res.get("ok"):
+          sent += 1
+        else:
+          print(f"   ⚠️ Gửi file lỗi: {res.get('description')}")
+      except Exception as e:
+        print(f"   ⚠️ Gửi file lỗi: {e}")
+      time.sleep(1)
+  if picks:
+    print(f"   📎 Đã gửi {sent} file đính kèm (chế độ {TG_SEND_FILES}).")
 
 
 def notify_telegram(new_mobi, new_hn, n_all, error=None):
@@ -714,7 +913,7 @@ def notify_telegram(new_mobi, new_hn, n_all, error=None):
     else:
       blocks = [f"📢 <b>GÓI THẦU MỚI</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
                 f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}\n"
-                "📍 = Quảng Ngãi · [YCBG] = yêu cầu báo giá · [KẾ HOẠCH] = KHLCNT sắp mời thầu"]
+                "📍 = Quảng Ngãi · 🔥 = có gói chỉ định thầu · [YCBG] = yêu cầu báo giá · [KẾ HOẠCH] = KHLCNT"]
       blocks += _section("📱 MOBIFONE", new_mobi, "Nhóm giải pháp MobiFone")
       blocks += _section("🛠 HỮU NHÂN", new_hn, "Ngành nghề Hữu Nhân (mã ngành)")
     # Ghép thành các tin nhắn <= 4000 ký tự
@@ -736,6 +935,8 @@ def notify_telegram(new_mobi, new_hn, n_all, error=None):
           print(f"   ⚠️ Telegram lỗi ({cid}): {res.get('description')}")
         time.sleep(1)
     print(f"   📨 Đã gửi {len(msgs)} tin Telegram tới {len(chat_ids)} chat.")
+    if not error:
+      _send_files(chat_ids, new_mobi + new_hn)
   except Exception as e:
     print(f"   ⚠️ Không gửi được Telegram: {e}")
 
@@ -748,12 +949,25 @@ def main():
   print(f"\n📊 Theo loại: {dict(Counter(r.get('Loại') for r in raw))}")
   print(f"📊 Tab Tất cả (TBMT): {len(all_rows)} gói | MobiFone: {len(mobi_rows)} | Hữu Nhân: {len(hn_rows)}")
 
-  if all_rows:
-    print(f"📂 Excel: {save_excel(all_rows, mobi_rows, hn_rows)}")
-
   n_all = n_mobi = n_hn = 0
   new_mobi, new_hn = [], []
   sh = open_spreadsheet()
+  # Mở trang chi tiết cho YCBG/KHLCNT MỚI phù hợp (chưa có trên sheet)
+  ex_m = existing_codes(sh, TAB_MOBI) if sh is not None else set()
+  ex_h = existing_codes(sh, TAB_HN) if sh is not None else set()
+  cand = {}
+  for lst, ex in ((mobi_rows, ex_m), (hn_rows, ex_h)):
+    for r in lst:
+      if r.get("Loại") in ("YCBG", "KHLCNT") and r["Mã TBMT"] not in ex:
+        cand.setdefault(r["Mã TBMT"], r)
+  cand = sorted(cand.values(), key=lambda r: r.get("_s", 0), reverse=True)
+  if cand:
+    print(f"\n🔎 Mở trang chi tiết {min(len(cand), ENRICH_MAX)}/{len(cand)} YCBG/KHLCNT mới...")
+    enrich_rows(cand, [mobi_rows, hn_rows])
+
+  if all_rows or mobi_rows or hn_rows:
+    print(f"📂 Excel: {save_excel(all_rows, mobi_rows, hn_rows)}")
+
   if sh is not None:
     print("\n☁️ Đồng bộ Google Sheets...")
     if all_rows:
