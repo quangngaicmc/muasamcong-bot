@@ -674,9 +674,9 @@ def enrich_detail(driver, row):
       break
   time.sleep(2)
   body = driver.find_element(By.TAG_NAME, "body").text
-  body = body.split("\nQuay trở lại", 1)[0]          # bỏ chân trang (địa chỉ Cục QLĐT…)
+  body = body.split("\nCác trang liên quan", 1)[0]    # bỏ chân trang (địa chỉ Cục QLĐT…)
   if need not in body:
-    raise RuntimeError("trang chi tiết chưa tải xong")
+    raise RuntimeError("trang chưa tải xong: " + body[:150].replace("\n", " / "))
   upd = {}
   dia_diem = get_block("Địa điểm thực hiện", body, 1)
   if not dia_diem:
@@ -739,7 +739,7 @@ def enrich_rows(candidates, row_lists):
       try:
         upd = enrich_detail(driver, row)
       except Exception as e:
-        print(f"   ⚠️ Chi tiết {row['Mã TBMT']}: {e.__class__.__name__}")
+        print(f"   ⚠️ Chi tiết {row['Mã TBMT']}: {e.__class__.__name__} {str(e)[:200]}")
         continue
       for lst in row_lists:
         for r in lst:
