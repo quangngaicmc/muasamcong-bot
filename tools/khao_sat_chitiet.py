@@ -10,7 +10,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 import scraper as S
 
 o = Options()
-for a in ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1920,1080", "--lang=vi-VN"]:
+for a in ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+          "--disable-blink-features=AutomationControlled", "--window-size=1920,1080", "--lang=vi-VN",
+          "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"]:
   o.add_argument(a)
 o.set_capability("goog:loggingPrefs", {"performance": "ALL"})
 os.makedirs("output", exist_ok=True)
@@ -18,6 +20,19 @@ o.add_experimental_option("prefs", {"download.default_directory": os.path.abspat
                                     "download.prompt_for_download": False})
 d = webdriver.Chrome(options=o)
 w = WebDriverWait(d, 60)
+d.set_page_load_timeout(90)
+d.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument",
+                  {"source": "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"})
+
+def open_home():
+  for k in range(4):
+    try:
+      d.get(S.URL)
+      w.until(EC.presence_of_element_located((By.CLASS_NAME, "content__body__left__item")))
+      return
+    except Exception as e:
+      print("   tải lại trang chủ:", e.__class__.__name__); time.sleep(10)
+  raise RuntimeError("Không tải được trang chủ")
 
 def api_calls(tag):
   seen = []
@@ -34,8 +49,7 @@ def api_calls(tag):
 
 for mode in ["KHLCNT", "YCBG"]:
   print(f"\n################ {mode} ################")
-  d.get(S.URL)
-  w.until(EC.presence_of_element_located((By.CLASS_NAME, "content__body__left__item")))
+  open_home()
   time.sleep(2)
   S._select_mode(d, w, mode)
   first = d.find_elements(By.CLASS_NAME, "content__body__left__item")[0]
