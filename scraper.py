@@ -109,7 +109,7 @@ MOBI_GROUPS = {
     ],
     "Cloud & An toàn thông tin": [
         "cloud", "điện toán đám mây", "data center", "trung tâm dữ liệu",
-        "máy chủ", "server", "lưu trữ", "an toàn thông tin", "an ninh mạng",
+        "máy chủ", "server", "lưu trữ dữ liệu", "thiết bị lưu trữ", "hệ thống lưu trữ", "an toàn thông tin", "an ninh mạng",
         "bảo mật", "rà quét", "giám sát an toàn", "SOC", "hạ tầng số",
         "hạ tầng mạng", "hạ tầng CNTT", "CNTT", "công nghệ thông tin",
     ],
@@ -266,6 +266,10 @@ def is_recent(date_str, days_back):
 # ==============================================================================
 # 4. SELENIUM (Chrome có sẵn trên runner Ubuntu; Selenium Manager tự tải driver)
 # ==============================================================================
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+      " (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
 def setup_driver():
   options = Options()
   options.add_argument("--headless=new")
@@ -275,10 +279,7 @@ def setup_driver():
   options.add_argument("--disable-blink-features=AutomationControlled")
   options.add_argument("--window-size=1920,1080")
   options.add_argument("--lang=vi-VN")
-  options.add_argument(
-      "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-      " (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-  )
+  options.add_argument("user-agent=" + UA)
   os.makedirs(DOWNLOAD_DIR, exist_ok=True)
   options.add_experimental_option("prefs", {
       "download.default_directory": os.path.abspath(DOWNLOAD_DIR),
@@ -535,6 +536,23 @@ HINH_THUC_RE = re.compile(r"(Chỉ định thầu rút gọn|Chỉ định thầ
                           r"Chào hàng cạnh tranh|Mua sắm trực tiếp|Tự thực hiện|Đàm phán giá|"
                           r"Lựa chọn nhà thầu trong trường hợp đặc biệt|Tham gia thực hiện của cộng đồng)")
 DETAIL_KEY = COLS_DETAIL[1]
+# 34 tỉnh/thành sau sắp xếp 2025 – dùng suy ra tỉnh khi trang không có "Địa điểm thực hiện"
+TINH_34 = ["Hà Nội", "Hồ Chí Minh", "Hải Phòng", "Đà Nẵng", "Cần Thơ", "Huế", "Quảng Ngãi", "Gia Lai",
+           "Đắk Lắk", "Khánh Hòa", "Lâm Đồng", "Đồng Nai", "Tây Ninh", "Đồng Tháp", "Vĩnh Long", "An Giang",
+           "Cà Mau", "Quảng Trị", "Hà Tĩnh", "Nghệ An", "Thanh Hóa", "Ninh Bình", "Hưng Yên", "Bắc Ninh",
+           "Quảng Ninh", "Thái Nguyên", "Phú Thọ", "Tuyên Quang", "Lào Cai", "Lạng Sơn", "Cao Bằng",
+           "Điện Biên", "Lai Châu", "Sơn La"]
+_TINH_RE = re.compile(r"(?:tỉnh|thành phố|tp\.?)\s+(" + "|".join(_norm(t) for t in TINH_34) + r")(?!\w)")
+
+
+def guess_tinh(*texts):
+  """Tìm 'tỉnh X'/'thành phố X' trong các đoạn chữ (ưu tiên đoạn đầu)."""
+  for t in texts:
+    m = _TINH_RE.findall(_norm(t or ""))
+    if m:
+      best = max(set(m), key=m.count)
+      return next(x for x in TINH_34 if _norm(x) == best)
+  return ""
 
 
 def _wait_download(before, timeout=30):
@@ -548,18 +566,60 @@ def _wait_download(before, timeout=30):
   return None
 
 
-def _click_text_and_download(driver, text):
-  before = set(os.listdir(DOWNLOAD_DIR))
-  # chọn phần tử SÂU NHẤT có đúng chữ đó (tránh bấm vào khung bao ngoài)
-  ok = driver.execute_script(
-      """const t=arguments[0];const ms=[...document.querySelectorAll('a,button,span,div,p,td,li')]
-        .filter(e=>e.offsetParent&&(e.innerText||'').trim()===t);
-        const el=ms.find(e=>!ms.some(o=>o!==e&&e.contains(o)));
-        if(!el) return false; el.scrollIntoView({block:'center'});
-        const c=el.closest('a,button')||el; c.click(); return true;""", text)
-  if not ok:
+def _fetch_url(driver, url):
+  """Tải file bằng requests, dùng cookie của trình duyệt."""
+  import requests
+  s = requests.Session()
+  for c in driver.get_cookies():
+    s.cookies.set(c["name"], c["value"], domain=c.get("domain"))
+  rq = s.get(url, timeout=60, headers={"User-Agent": UA, "Referer": driver.current_url})
+  if rq.status_code != 200 or not rq.content or rq.content[:15].lstrip().lower().startswith(b"<!doctype"):
     return None
-  return _wait_download(before)
+  name = re.findall(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', rq.headers.get("content-disposition", ""))
+  from urllib.parse import unquote
+  name = unquote(name[0]) if name else (url.split("?")[0].rsplit("/", 1)[-1] or "file.pdf")
+  path = os.path.join(DOWNLOAD_DIR, re.sub(r'[\\/:*?"<>|]', "_", name)[:120])
+  with open(path, "wb") as f:
+    f.write(rq.content)
+  return path
+
+
+def _click_text_and_download(driver, text, nth=0):
+  before = set(os.listdir(DOWNLOAD_DIR))
+  handles = set(driver.window_handles)
+  # chọn phần tử SÂU NHẤT có đúng chữ đó (tránh bấm vào khung bao ngoài)
+  info = driver.execute_script(
+      """const t=arguments[0].trim();const ms=[...document.querySelectorAll('a,button,span,div,p,td,li,u,i,b')]
+        .filter(e=>e.offsetParent&&(e.innerText||'').trim()===t);
+        const leaves=ms.filter(e=>!ms.some(o=>o!==e&&e.contains(o)));
+        const el=leaves[arguments[1]]||leaves[0];
+        if(!el) return null; el.scrollIntoView({block:'center'});
+        const c=el.closest('a,button')||el;
+        const info=c.tagName+' href='+(c.getAttribute('href')||'')+' target='+(c.getAttribute('target')||'');
+        c.click(); return info;""", text, nth)
+  if not info:
+    return None, "không thấy nút"
+  f = _wait_download(before, 25)
+  if f:
+    return f, info
+  # mở sang tab mới (file PDF xem trực tuyến) -> lấy URL tải bằng requests
+  new = [h for h in driver.window_handles if h not in handles]
+  main = driver.current_window_handle
+  if new:
+    try:
+      driver.switch_to.window(new[0])
+      time.sleep(3)
+      url = driver.current_url
+      info += f" | tab mới: {url[:150]}"
+      if url.startswith("http"):
+        f = _fetch_url(driver, url)
+      driver.close()
+    finally:
+      driver.switch_to.window(main if main not in new else list(handles)[0])
+  m = re.search(r"href=(https?://\S+)", info)
+  if not f and m:
+    f = _fetch_url(driver, m.group(1))
+  return f, info
 
 
 def _packages(driver):
@@ -581,30 +641,54 @@ def _packages(driver):
   return out
 
 
+def _packages_text(body):
+  """Dự phòng: đọc phần 'Danh sách gói thầu' dạng chữ khi bảng không tách được ô."""
+  sec = body.split("Danh sách gói thầu", 1)[-1] if "Danh sách gói thầu" in body else ""
+  sec = re.split(r"\nThời gian đăng tải|\nQuay trở lại", sec)[0]
+  out = []
+  for ln in sec.split("\n"):
+    m = HINH_THUC_RE.search(ln)
+    if not m or not re.match(r"\s*\d+\s", ln):
+      continue
+    gia = re.findall(r"(?<![\d.])\d{1,3}(?:\.\d{3}){2,}(?![\d.])", ln)
+    bd = re.search(r"((?:Quý|Tháng)\s+[^\s,]+(?:,\s*\d{4})?)", ln[m.end():])
+    out.append({"ten": ln[:160], "tom_tat": "", "gia": gia[0] if gia else "", "hinh_thuc": m.group(1),
+                "bat_dau": bd.group(1) if bd else "", "tbmt": "Đã có TBMT" if "Đã có TBMT" in ln else ""})
+  return out
+
+
 def enrich_detail(driver, row):
   """Mở link chi tiết, trả dict cập nhật cho row."""
   loai = row.get("Loại")
-  marker = "Mã KHLCNT" if loai == "KHLCNT" else "Mã yêu cầu báo giá"
-  driver.get(row["Link chi tiết"])
-  end = time.time() + 35
+  need = "Danh sách gói thầu" if loai == "KHLCNT" else "Thời hạn tiếp nhận báo giá"
   body = ""
-  while time.time() < end:
-    body = driver.find_element(By.TAG_NAME, "body").text
-    if marker in body and ("Địa điểm" in body or "Danh sách gói thầu" in body):
+  for attempt in range(2):            # trang SPA đôi khi tải chậm -> mở lại 1 lần
+    driver.get(row["Link chi tiết"])
+    end = time.time() + 45
+    while time.time() < end:
+      body = driver.find_element(By.TAG_NAME, "body").text
+      if need in body and "Chủ đầu tư" in body:
+        break
+      time.sleep(1.5)
+    if need in body:
       break
-    time.sleep(1.5)
-  time.sleep(1.5)
+  time.sleep(2)
   body = driver.find_element(By.TAG_NAME, "body").text
+  body = body.split("\nQuay trở lại", 1)[0]          # bỏ chân trang (địa chỉ Cục QLĐT…)
+  if need not in body:
+    raise RuntimeError("trang chi tiết chưa tải xong")
   upd = {}
-  dia_diem = (get_block("Địa điểm thực hiện", body, 1) or get_block("Địa điểm", body, 1)
-              or get_block("Địa chỉ", body, 1))
+  dia_diem = get_block("Địa điểm thực hiện", body, 1)
+  if not dia_diem:
+    t = guess_tinh(row.get("Chủ đầu tư", ""), row.get("Tên gói thầu", ""), body)
+    dia_diem = f"Tỉnh/TP {t} (suy ra)" if t else ""
   if dia_diem:
     upd["Địa điểm"] = dia_diem
   if loai == "KHLCNT":
     so_qd = get_block("Số quyết định phê duyệt", body, 1)
     ngay_qd = get_block("Ngày phê duyệt", body, 1)
     file_qd = get_block("Quyết định phê duyệt", body, 1)
-    pk = _packages(driver)
+    pk = _packages(driver) or _packages_text(body)
     rel = [p for p in pk if classify(_norm(p["ten"] + " " + p["tom_tat"]), MOBI_C)
            or classify(_norm(p["ten"] + " " + p["tom_tat"]), HN_C)] or pk
     rel = rel[:3]
@@ -621,7 +705,9 @@ def enrich_detail(driver, row):
     upd[DETAIL_KEY] = " | ".join(parts)
     upd["_hot"] = any(h.startswith("Chỉ định thầu") for h in hts)
     if re.search(r"\.(pdf|docx?|xlsx?|rar|zip)$", file_qd or "", re.I):
-      f = _click_text_and_download(driver, file_qd)
+      f, info = _click_text_and_download(driver, file_qd)
+      if not f:
+        print(f"      (QĐ chưa tải được: {info})")
       if f:
         upd["_file"] = f
   elif loai == "YCBG":
@@ -632,7 +718,9 @@ def enrich_detail(driver, row):
     ht = get_block("Hình thức tiếp nhận báo giá", body, 1)
     upd[DETAIL_KEY] = " | ".join(x for x in [f"Nhận báo giá: {han}" if han else "",
                                               f"Hình thức: {ht}" if ht else ""] if x)
-    f = _click_text_and_download(driver, "Tải yêu cầu báo giá")
+    f, info = _click_text_and_download(driver, "Tải yêu cầu báo giá")
+    if not f:
+      print(f"      (YCBG chưa tải được: {info})")
     if f:
       upd["_file"] = f
   where = _norm(f"{upd.get('Địa điểm', row.get('Địa điểm', ''))} {row.get('Chủ đầu tư', '')}")

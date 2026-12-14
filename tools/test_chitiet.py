@@ -29,5 +29,5 @@ for r in k + y:
 # In nội dung trang KHLCNT đầu tiên để xem trường địa điểm
 if k:
   d = S.setup_driver(); d.get(k[0]["Link chi tiết"]); import time; time.sleep(15)
-  print("\n=== BODY KHLCNT ===\n" + d.find_element(S.By.TAG_NAME, "body").text[600:3500]); d.quit()
+  d.quit()
 print("\nFile tải về:", os.listdir(S.DOWNLOAD_DIR) if os.path.isdir(S.DOWNLOAD_DIR) else [])
