@@ -7,7 +7,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 import scraper as S
 
-MODES = ["Số TBMT", "KHLCNT", "YCBG", "TBMT chào giá trực tuyến rút gọn"]
+MODES = ["planNo,name", "cgttrg", "notifyNo,name"]
 d = S.setup_driver()
 w = WebDriverWait(d, 60)
 os.makedirs("output", exist_ok=True)
@@ -38,22 +38,13 @@ try:
     except Exception as e:
       print("load retry", e.__class__.__name__); time.sleep(10)
   time.sleep(3)
-  # Mô tả nhóm radio
-  radios = d.find_elements(By.CSS_SELECTOR, "input[type=radio]")
-  print(f"== Có {len(radios)} radio")
-  for r in radios:
-    lab = d.execute_script("""const r=arguments[0];let l=r.closest('label');
-      if(!l&&r.id)l=document.querySelector('label[for="'+r.id+'"]');
-      return (l?l.innerText:(r.parentElement?r.parentElement.innerText:''))""", r)
-    print(f"   radio name={r.get_attribute('name')} value={r.get_attribute('value')} checked={r.is_selected()} label={str(lab).strip()[:60]!r}")
-  btns = d.find_elements(By.XPATH, "//button")
-  print("== Nút:", [ (b.text.strip()[:30], b.get_attribute('class')) for b in btns if b.is_displayed()][:20])
-
   for idx, mode in enumerate(MODES):
     print(f"\n######## CHẾ ĐỘ: {mode} ########")
     try:
-      lab = d.find_element(By.XPATH, f"//label[contains(normalize-space(.), '{mode}')]")
-      d.execute_script("arguments[0].scrollIntoView({block:'center'});arguments[0].click();", lab)
+      ok = d.execute_script("""const r=document.querySelector('input[name=searchWith][value="'+arguments[0]+'"]');
+        if(!r) return 'no-radio'; const l=r.closest('label')||r.parentElement; (l||r).click(); if(!r.checked){r.click();}
+        return 'checked='+r.checked;""", mode)
+      print("   Chọn radio:", ok)
       time.sleep(2)
       ph = d.find_elements(By.CSS_SELECTOR, "input[type=text], input[type=search]")
       print("   Placeholder ô tìm:", [p.get_attribute("placeholder") for p in ph if p.is_displayed()][:3])
@@ -69,6 +60,9 @@ try:
       if len(d.window_handles) > 1:
         d.switch_to.window(d.window_handles[-1]); print("   (mở tab mới)")
       dump_items(idx)
+      print("   Có select 50/trang:", bool(d.find_elements(By.XPATH, "//select[option[@value='50']]")))
+      print("   Phân trang:", [x.text for x in d.find_elements(By.CSS_SELECTOR, "li.number")][-3:])
+      d.get(S.URL); w.until(EC.presence_of_element_located((By.CLASS_NAME, "content__body__left__item"))); time.sleep(3)
       if len(d.window_handles) > 1:
         d.close(); d.switch_to.window(d.window_handles[0])
     except Exception as e:
