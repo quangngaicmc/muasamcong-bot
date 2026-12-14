@@ -26,6 +26,7 @@ Gói mới chèn lên đầu sheet; cột "Quảng Ngãi" đánh dấu ✅ gói 
 - Tần suất: sửa `cron` trong `.github/workflows/quet-thau.yml`.
 - Số ngày quét lùi / số trang: `DAYS_BACK`, `LIMIT_PAGES` trong cùng file.
 - Từ khóa: `MOBI_GROUPS`, `HN_GROUPS`, `HN_EXCLUDE` trong `scraper.py`.
+- Chế độ quét: `SCRAPE_MODES` (mặc định `TBMT,YCBG,KHLCNT`); YCBG/KHLCNT chỉ ghi gói phù hợp vào tab MobiFone / Hữu Nhân (cột "Loại").
 
 ## Chạy trên máy tính
 ```

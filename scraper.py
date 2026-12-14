@@ -60,8 +60,9 @@ TAB_HN = "Hữu Nhân có thể cung cấp"
 TAB_LOG = "Nhật ký chạy"
 
 COLS_BASE = [
-    "Mã TBMT", "Tên gói thầu", "Chủ đầu tư", "Lĩnh vực", "Ngày đăng",
+    "Mã TBMT", "Loại", "Tên gói thầu", "Chủ đầu tư", "Lĩnh vực", "Ngày đăng",
     "Đóng thầu", "Địa điểm", "Quảng Ngãi", "Link chi tiết", "Ngày phát hiện",
+    "Dự toán",
 ]
 COLS_MOBI = COLS_BASE + ["Điểm phù hợp", "Nhóm giải pháp MobiFone"]
 COLS_HN = COLS_BASE + ["Điểm phù hợp", "Ngành nghề Hữu Nhân (mã ngành)"]
@@ -293,116 +294,216 @@ def dump_debug(driver, tag):
     pass
 
 
-def scrape():
-  driver = setup_driver()
-  wait = WebDriverWait(driver, 45)
-  data = []
-  error = None
+# Các chế độ tìm kiếm trên trang (radio name="searchWith")
+MODES = {
+    "TBMT": {"radio": "notifyNo,bidName", "code": "Mã TBMT",
+             "date": "Ngày đăng tải thông báo",
+             "days": DAYS_BACK, "pages": LIMIT_PAGES},
+    "YCBG": {"radio": "notifyNo,name", "code": "Mã YCBG", "date": "Ngày đăng tải",
+             "days": int(os.getenv("DAYS_BACK_PHU", "1")),
+             "pages": int(os.getenv("LIMIT_PAGES_PHU", "30"))},
+    "KHLCNT": {"radio": "planNo,name", "code": "Mã KHLCNT", "date": "Ngày đăng tải",
+               "days": int(os.getenv("DAYS_BACK_PHU", "1")),
+               "pages": int(os.getenv("LIMIT_PAGES_PHU", "30"))},
+}
+SCRAPE_MODES = [m.strip() for m in os.getenv("SCRAPE_MODES", "TBMT,YCBG,KHLCNT").split(",") if m.strip()]
+
+
+def get_block(label, text, n=2):
+  """Giá trị nằm ở các dòng SAU nhãn (VD 'Thời điểm đóng thầu ⏎ 11:00 ⏎ 23/12/2026')."""
+  lines = [x.strip() for x in text.split("\n")]
+  for i, ln in enumerate(lines):
+    if ln.startswith(label):
+      rest = ln[len(label):].replace(":", "", 1).strip()
+      if rest:
+        return rest
+      return " ".join(x for x in lines[i + 1:i + 1 + n] if x)
+  return ""
+
+
+def parse_item(item, mode):
+  cfg = MODES[mode]
+  full = item.text
   try:
-    print("🚀 Truy cập Hệ thống mạng đấu thầu quốc gia...")
+    link = item.find_element(By.TAG_NAME, "a").get_attribute("href") or "N/A"
+  except Exception:
+    link = "N/A"
+  try:
+    ten = item.find_element(By.TAG_NAME, "h5").text.strip()
+  except Exception:
+    ten = ""
+  if not ten:
+    lines = [x.strip() for x in full.split("\n") if x.strip()]
+    # dòng tên là dòng đầu tiên không phải mã/trạng thái/nhãn
+    # dòng 0 = mã; dòng 1 có thể là trạng thái ("Chưa đóng thầu", "Chưa hết hạn nhận báo giá"...)
+    ten = next((x for x in lines[1:3] if not x.startswith(("Chưa ", "Đã ", "Đang ", "Hết "))), "N/A")
+  code = get_v(cfg["code"], full)
+  if mode == "KHLCNT":
+    code = re.sub(r"-\d+$", "", code)  # bỏ hậu tố phiên bản để KH điều chỉnh không bị báo lại
+  row = {
+      "Mã TBMT": code,
+      "Loại": mode,
+      "Tên gói thầu": ten,
+      "Chủ đầu tư": get_v("Chủ đầu tư", full),
+      "Lĩnh vực": get_v("Lĩnh vực", full) if "Lĩnh vực" in full else get_v("Phân loại", full),
+      "Ngày đăng": get_v(cfg["date"], full),
+      "Đóng thầu": "",
+      "Địa điểm": get_v("Địa điểm", full) if "Địa điểm" in full else "",
+      "Dự toán": get_v("Dự toán mua sắm", full) if "Dự toán mua sắm" in full else "",
+      "Link chi tiết": link,
+  }
+  if mode == "TBMT":
+    if "Thời điểm đóng thầu" in full:
+      row["Đóng thầu"] = get_block("Thời điểm đóng thầu", full)
+    elif "Thời điểm kết thúc chào giá trực tuyến" in full:
+      row["Đóng thầu"] = get_block("Thời điểm kết thúc chào giá trực tuyến", full)
+      row["Loại"] = "Chào giá TT rút gọn"
+  elif mode == "KHLCNT":
+    row["Đóng thầu"] = "Phê duyệt KH: " + get_block("Thời điểm phê duyệt", full, 1)
+  elif mode == "YCBG":
+    row["Đóng thầu"] = "Xem hạn trong link"
+  for k in row:
+    if row[k] == "N/A":
+      row[k] = "" if k != "Mã TBMT" else "N/A"
+  return row
+
+
+def _wait_items(driver, wait):
+  wait.until(EC.presence_of_element_located((By.CLASS_NAME, "content__body__left__item")))
+
+
+def _select_mode(driver, wait, mode):
+  """Chọn chế độ tìm kiếm, bấm nút tìm; trả True nếu danh sách đúng loại."""
+  cfg = MODES[mode]
+  if mode != "TBMT":
+    old = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+    ok = driver.execute_script(
+        """const r=document.querySelector('input[name=searchWith][value="'+arguments[0]+'"]');
+        if(!r) return false; const l=r.closest('label')||r.parentElement; (l||r).click();
+        if(!r.checked) r.click();
+        const b=document.querySelector('button.egp-hero__btn'); if(!b) return false; b.click(); return true;""",
+        cfg["radio"])
+    if not ok:
+      print(f"   ⚠️ Không chọn được chế độ {mode}")
+      return False
+    try:
+      if old:
+        WebDriverWait(driver, 30).until(EC.staleness_of(old[0]))
+    except Exception:
+      pass
+    _wait_items(driver, wait)
+    time.sleep(2)
+  try:
+    sel = wait.until(EC.presence_of_element_located((By.XPATH, "//select[option[@value='50']]")))
+    old = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+    Select(sel).select_by_value("50")
+    try:
+      WebDriverWait(driver, 20).until(EC.staleness_of(old[0]))
+    except Exception:
+      pass
+    _wait_items(driver, wait)
+    time.sleep(2)
+  except Exception as e:
+    print(f"   ⚠️ Không đổi được 50 bản ghi/trang: {e.__class__.__name__}")
+  first = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+  if not first or cfg["code"] not in first[0].text:
+    print(f"   ⚠️ Danh sách không phải {mode} (không thấy '{cfg['code']}') -> bỏ qua chế độ này")
+    return False
+  return True
+
+
+def scrape_mode(driver, wait, mode):
+  cfg = MODES[mode]
+  data = []
+  for attempt in range(3):
+    try:
+      driver.get(URL)
+      _wait_items(driver, wait)
+      break
+    except Exception as e:
+      print(f"   ⚠️ Lần {attempt + 1} chưa tải được trang: {e.__class__.__name__}")
+      if attempt == 2:
+        dump_debug(driver, f"load_fail_{mode}")
+        raise
+      time.sleep(10)
+  time.sleep(2)
+  if not _select_mode(driver, wait, mode):
+    dump_debug(driver, f"mode_{mode}")
+    return data
+  try:
+    nums = [int(x.text) for x in driver.find_elements(By.CSS_SELECTOR, "li.number")
+            if x.text.strip().isdigit()]
+    max_page = min(max(nums), cfg["pages"]) if nums else cfg["pages"]
+  except Exception:
+    max_page = cfg["pages"]
+  print(f"📡 [{mode}] quét tối đa {max_page} trang, lấy tin đăng trong {cfg['days']} ngày gần nhất.")
+
+  consecutive_old = 0
+  now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+  for page in range(1, max_page + 1):
+    _wait_items(driver, wait)
+    time.sleep(1.5)
+    items = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+    added = old = 0
+    for item in items:
+      try:
+        row = parse_item(item, mode)
+        if cfg["days"] > 0 and not is_recent(row["Ngày đăng"], cfg["days"]):
+          old += 1
+          continue
+        row["Ngày phát hiện"] = now_str
+        data.append(row)
+        added += 1
+      except Exception:
+        continue
+    print(f"📄 [{mode}] Trang {page}/{max_page}: lấy {added}/{len(items)} (cũ: {old}).")
+    if cfg["days"] > 0 and items and old == len(items):
+      consecutive_old += 1
+      if consecutive_old >= EARLY_STOP_OLD_PAGES:
+        print(f"⏹️ [{mode}] {EARLY_STOP_OLD_PAGES} trang liên tiếp toàn tin cũ -> dừng.")
+        break
+    else:
+      consecutive_old = 0
+    if page >= max_page:
+      break
+    moved = False
     for attempt in range(3):
       try:
-        driver.get(URL)
-        wait.until(EC.presence_of_element_located(
-            (By.CLASS_NAME, "content__body__left__item")))
+        btn = wait.until(EC.presence_of_element_located((By.CLASS_NAME, "btn-next")))
+        if (btn.get_attribute("disabled") is not None
+            or "disabled" in (btn.get_attribute("class") or "")
+            or not btn.is_enabled()):
+          print(f"⛔ [{mode}] Đã tới trang cuối.")
+          break
+        driver.execute_script("arguments[0].click();", btn)
+        WebDriverWait(driver, 30).until(EC.staleness_of(items[0]))
+        moved = True
         break
+      except Exception:
+        time.sleep(PAGE_WAIT)
+    if not moved:
+      break
+  return data
+
+
+def scrape():
+  """Quét lần lượt các chế độ. Trả (dữ liệu, lỗi) - lỗi chỉ khi TBMT hỏng."""
+  driver = setup_driver()
+  wait = WebDriverWait(driver, 45)
+  data, error = [], None
+  print("🚀 Truy cập Hệ thống mạng đấu thầu quốc gia...")
+  try:
+    for mode in SCRAPE_MODES:
+      try:
+        rows = scrape_mode(driver, wait, mode)
+        print(f"✅ [{mode}] thu được {len(rows)} tin.\n")
+        data += rows
       except Exception as e:
-        print(f"   ⚠️ Lần {attempt + 1} chưa tải được trang: {e.__class__.__name__}")
-        if attempt == 2:
-          dump_debug(driver, "load_fail")
-          raise
-        time.sleep(10)
-
-    try:
-      select_el = wait.until(EC.presence_of_element_located(
-          (By.XPATH, "//select[option[@value='50']]")))
-      Select(select_el).select_by_value("50")
-      time.sleep(3)
-      print("✅ Hiển thị 50 gói/trang.")
-    except Exception as e:
-      print(f"⚠️ Không đổi được số bản ghi/trang (dùng mặc định): {e.__class__.__name__}")
-
-    try:
-      nums = [int(x.text) for x in driver.find_elements(By.CSS_SELECTOR, "li.number")
-              if x.text.strip().isdigit()]
-      max_page = min(max(nums), LIMIT_PAGES) if nums else LIMIT_PAGES
-    except Exception:
-      max_page = LIMIT_PAGES
-    print(f"📡 Quét tối đa {max_page} trang, lấy gói đăng trong {DAYS_BACK} ngày gần nhất.")
-
-    consecutive_old = 0
-    now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
-    for page in range(1, max_page + 1):
-      wait.until(EC.presence_of_element_located(
-          (By.CLASS_NAME, "content__body__left__item")))
-      time.sleep(1.5)
-      items = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
-      added = old = 0
-      for item in items:
-        try:
-          full = item.text
-          try:
-            link = item.find_element(By.TAG_NAME, "a").get_attribute("href") or "N/A"
-          except Exception:
-            link = "N/A"
-          try:
-            ten = item.find_element(By.TAG_NAME, "h5").text.strip()
-          except Exception:
-            ten = get_v("Tên gói thầu", full)
-          ngay_dang = get_v("Ngày đăng tải thông báo", full)
-          if DAYS_BACK > 0 and not is_recent(ngay_dang, DAYS_BACK):
-            old += 1
-            continue
-          dong_thau = (get_v("Thời điểm đóng thầu", full)
-                       if "Thời điểm đóng thầu" in full
-                       else get_v("Thời điểm bắt đầu chào giá trực tuyến", full))
-          data.append({
-              "Mã TBMT": get_v("Mã TBMT", full),
-              "Tên gói thầu": ten,
-              "Chủ đầu tư": get_v("Chủ đầu tư", full),
-              "Lĩnh vực": get_v("Lĩnh vực", full),
-              "Ngày đăng": ngay_dang,
-              "Đóng thầu": dong_thau,
-              "Địa điểm": get_v("Địa điểm", full),
-              "Link chi tiết": link,
-              "Ngày phát hiện": now_str,
-          })
-          added += 1
-        except Exception:
-          continue
-      print(f"📄 Trang {page}/{max_page}: lấy {added}/{len(items)} gói (cũ: {old}).")
-
-      if DAYS_BACK > 0 and items and old == len(items):
-        consecutive_old += 1
-        if consecutive_old >= EARLY_STOP_OLD_PAGES:
-          print(f"⏹️ {EARLY_STOP_OLD_PAGES} trang liên tiếp toàn gói cũ -> dừng.")
-          break
-      else:
-        consecutive_old = 0
-
-      if page >= max_page:
-        break
-      moved = False
-      for attempt in range(3):
-        try:
-          btn = wait.until(EC.presence_of_element_located((By.CLASS_NAME, "btn-next")))
-          if (btn.get_attribute("disabled") is not None
-              or "disabled" in (btn.get_attribute("class") or "")
-              or not btn.is_enabled()):
-            print("⛔ Đã tới trang cuối.")
-            break
-          driver.execute_script("arguments[0].click();", btn)
-          WebDriverWait(driver, 30).until(EC.staleness_of(items[0]))
-          moved = True
-          break
-        except Exception:
-          time.sleep(PAGE_WAIT)
-      if not moved:
-        break
-  except Exception as e:
-    error = f"{e.__class__.__name__}: {str(e)[:300]}"
-    print(f"❌ Lỗi khi quét: {error}")
-    dump_debug(driver, "error")
+        msg = f"{mode}: {e.__class__.__name__}: {str(e)[:200]}"
+        print(f"❌ Lỗi khi quét {msg}")
+        dump_debug(driver, f"error_{mode}")
+        if mode == "TBMT":
+          error = msg
   finally:
     driver.quit()
   return data, error
@@ -423,7 +524,8 @@ def process(raw):
     where = _norm(f"{it['Địa điểm']} {it['Chủ đầu tư']}")
     is_qng = bool(_hits(where, QNG_C))
     it["Quảng Ngãi"] = "✅" if is_qng else ""
-    all_rows.append(it)
+    if it.get("Loại") in ("TBMT", "Chào giá TT rút gọn"):
+      all_rows.append(it)  # tab "Tất cả" chỉ giữ TBMT (YCBG/KHLCNT rất nhiều, chỉ lấy gói phù hợp)
 
     mg = classify(text, MOBI_C)
     if mg:
@@ -569,12 +671,16 @@ def _esc(s):
 
 def _fmt_item(i, r, extra_key):
   qng = "📍 " if r.get("Quảng Ngãi") else ""
+  loai = {"YCBG": "[YCBG] ", "KHLCNT": "[KẾ HOẠCH] ", "Chào giá TT rút gọn": "[Chào giá TT] "}.get(r.get("Loại"), "")
   ten = _esc(r.get("Tên gói thầu", ""))[:180]
   link = r.get("Link chi tiết", "")
   title = f'<a href="{_esc(link)}">{ten}</a>' if link.startswith("http") else ten
-  return (f"{i}. {qng}{title}\n"
+  han = r.get("Đóng thầu", "")
+  han = han if r.get("Loại") in ("YCBG", "KHLCNT") else f"Hạn: {han}"
+  dt = f" | 💰 {_esc(r.get('Dự toán'))}" if r.get("Dự toán") else ""
+  return (f"{i}. {qng}<b>{loai}</b>{title}\n"
           f"   🏛 {_esc(r.get('Chủ đầu tư'))[:90]}\n"
-          f"   ⏰ Đóng thầu: {_esc(r.get('Đóng thầu'))} | {r.get('Điểm phù hợp', '')}\n"
+          f"   ⏰ {_esc(han)}{dt} | {r.get('Điểm phù hợp', '')}\n"
           f"   🏷 {_esc(r.get(extra_key))[:120]}")
 
 
@@ -608,7 +714,7 @@ def notify_telegram(new_mobi, new_hn, n_all, error=None):
     else:
       blocks = [f"📢 <b>GÓI THẦU MỚI</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
                 f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}\n"
-                "📍 = trên địa bàn Quảng Ngãi"]
+                "📍 = Quảng Ngãi · [YCBG] = yêu cầu báo giá · [KẾ HOẠCH] = KHLCNT sắp mời thầu"]
       blocks += _section("📱 MOBIFONE", new_mobi, "Nhóm giải pháp MobiFone")
       blocks += _section("🛠 HỮU NHÂN", new_hn, "Ngành nghề Hữu Nhân (mã ngành)")
     # Ghép thành các tin nhắn <= 4000 ký tự
@@ -638,7 +744,9 @@ def main():
   started = datetime.now().strftime("%d/%m/%Y %H:%M")
   raw, error = scrape()
   all_rows, mobi_rows, hn_rows = process(raw)
-  print(f"\n📊 Quét {len(all_rows)} gói | MobiFone: {len(mobi_rows)} | Hữu Nhân: {len(hn_rows)}")
+  from collections import Counter
+  print(f"\n📊 Theo loại: {dict(Counter(r.get('Loại') for r in raw))}")
+  print(f"📊 Tab Tất cả (TBMT): {len(all_rows)} gói | MobiFone: {len(mobi_rows)} | Hữu Nhân: {len(hn_rows)}")
 
   if all_rows:
     print(f"📂 Excel: {save_excel(all_rows, mobi_rows, hn_rows)}")
