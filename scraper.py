@@ -696,7 +696,8 @@ def enrich_detail(driver, row):
     upd["Hình thức LCNT"] = "; ".join(hts)
     parts = []
     if so_qd:
-      parts.append(f"QĐ {so_qd}" + (f" ngày {ngay_qd}" if ngay_qd else ""))
+      qd = so_qd if re.match(r"(QĐ|Quyết định)", so_qd, re.I) else f"QĐ {so_qd}"
+      parts.append(qd + (f" ngày {ngay_qd}" if ngay_qd and ngay_qd not in qd else ""))
     for p in rel:
       gia = f"{p['gia']} đ" if p["gia"] else ""
       parts.append(" – ".join(x for x in [p["ten"][:120], gia, p["hinh_thuc"], p["bat_dau"], p["tbmt"]] if x))
@@ -712,10 +713,15 @@ def enrich_detail(driver, row):
         upd["_file"] = f
   elif loai == "YCBG":
     han = get_block("Thời hạn tiếp nhận báo giá", body, 1)
-    m = re.search(r"trước ngày (\d{1,2}/\d{1,2}/\d{4})", han)
+    if not re.search(r"\d{1,2}/\d{1,2}/\d{4}", han):       # bố cục khác: tìm cả trang
+      m2 = re.search(r"(từ ngày[^\n]{0,40}?)?đến trước ngày[^\n]*?\d{1,2}/\d{1,2}/\d{4}", body)
+      han = m2.group(0) if m2 else ""
+    m = re.search(r"trước ngày[^\d]*(\d{1,2}/\d{1,2}/\d{4})", han)
     if m:
       upd["Đóng thầu"] = f"Trước {m.group(1)}"
     ht = get_block("Hình thức tiếp nhận báo giá", body, 1)
+    if ht.startswith(("Thời", "Hình thức", "Địa điểm")):
+      ht = ""
     upd[DETAIL_KEY] = " | ".join(x for x in [f"Nhận báo giá: {han}" if han else "",
                                               f"Hình thức: {ht}" if ht else ""] if x)
     f, info = _click_text_and_download(driver, "Tải yêu cầu báo giá")
