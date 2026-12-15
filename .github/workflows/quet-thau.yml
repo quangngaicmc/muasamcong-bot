@@ -22,7 +22,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 95
     env:
       TZ: Asia/Ho_Chi_Minh
       GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
@@ -51,7 +51,7 @@ jobs:
 
       - name: Theo dõi kết quả trúng thầu (1 lần/ngày, từ 06:00)
         if: always()
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: python ketqua.py
 
       - name: Lưu file Excel / ảnh lỗi (giữ 7 ngày)

@@ -49,5 +49,9 @@ tab "Kết quả lựa chọn nhà thầu" thì ghi vào:
 | Theo dõi kết quả | Trạng thái kiểm tra từng gói |
 | Nhật ký kết quả | Lịch sử mỗi lần chạy |
 
+Ngoài ra bot **tra cứu bổ sung** theo từ khóa (biến `KQ_KEYWORDS`, mặc định: chuyển đổi số, kênh truyền,
+phần mềm, máy tính, camera…) để lấy các gói đã "Có nhà thầu trúng thầu" khớp nhóm MobiFone/Hữu Nhân,
+kể cả gói bot chưa từng lưu (tối đa 40 gói/lần, cột "Nguồn" ghi từ khóa tra cứu).
+
 Chạy ngay: Actions → Run workflow → nguon = `ketqua`.
 Kết quả LCNT là thông tin công khai; chỉ dùng làm giá tham chiếu, phân tích thị trường.

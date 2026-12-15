@@ -27,6 +27,9 @@ import unicodedata
 from datetime import datetime, timedelta
 
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 import scraper as S
 
@@ -36,7 +39,14 @@ KQ_FORCE = os.getenv("KQ_FORCE", "") == "1"
 KQ_WAIT_DAYS = 2        # chỉ kiểm tra sau hạn đóng thầu >= 2 ngày
 KQ_TRACK_DAYS = 120     # theo dõi tối đa 120 ngày kể từ ngày đăng
 KQ_RECHECK_DAYS = 2     # gói chưa có KQ: kiểm tra lại sau 2 ngày
-DEBUG_SAVE = 5          # lưu nguyên văn 5 trang kết quả đầu tiên để rà soát bố cục
+DEBUG_SAVE = 5
+# Tra cứu bổ sung: tìm theo từ khóa các gói ĐÃ "Có nhà thầu trúng thầu" (kể cả gói bot chưa từng lưu)
+KQ_BACKFILL_MAX = int(os.getenv("KQ_BACKFILL_MAX", "40"))   # số gói tra cứu bổ sung tối đa/lần
+KQ_BACKFILL_PAGES = int(os.getenv("KQ_BACKFILL_PAGES", "2"))  # số trang kết quả (50 gói/trang) mỗi từ khóa
+KQ_KEYWORDS = [k.strip() for k in os.getenv("KQ_KEYWORDS", (
+    "chuyển đổi số,kênh truyền,đường truyền,internet,phần mềm,máy tính,camera,thiết bị mạng,"
+    "an toàn thông tin,máy chủ,hội nghị trực tuyến,chữ ký số,cổng thông tin,wifi,cáp quang,"
+    "thiết bị công nghệ thông tin")).split(",") if k.strip()]          # lưu nguyên văn 5 trang kết quả đầu tiên để rà soát bố cục
 
 TAB_KQ = "Kết quả trúng thầu"
 TAB_DG = "Đơn giá trúng thầu"
@@ -48,7 +58,7 @@ COLS_KQ = ["Mã TBMT", "Loại", "Tên gói thầu", "Chủ đầu tư", "Tỉnh
            "Nhóm (MobiFone / Hữu Nhân)", "Lĩnh vực", "Hình thức LCNT", "Giá gói thầu (đ)",
            "Nhà thầu trúng thầu", "Mã số thuế / định danh", "Giá trúng thầu (đ)",
            "Tỷ lệ giảm giá", "Số QĐ phê duyệt KQ", "Ngày phê duyệt KQ", "Thời gian thực hiện HĐ",
-           "Ngày phát hiện KQ", "Link chi tiết"]
+           "Ngày phát hiện KQ", "Link chi tiết", "Nguồn"]
 COLS_DG = ["Mã TBMT", "Tên gói thầu", "Chủ đầu tư", "Tỉnh/Địa điểm", "Nhà thầu trúng thầu",
            "STT", "Tên hàng hóa", "Ký mã hiệu / Hãng", "Xuất xứ", "Đơn vị tính", "Khối lượng",
            "Đơn giá trúng thầu (đ)", "Thành tiền (đ)", "Ngày phê duyệt KQ", "Link chi tiết"]
@@ -189,6 +199,93 @@ def candidates(sh, done, track):
 
 
 # ------------------------------------------------------------------------------
+# Tra cứu bổ sung theo từ khóa
+# ------------------------------------------------------------------------------
+NEXT_JS = """const c=[...document.querySelectorAll('li,a,button,span')].filter(e=>e.offsetParent&&e.children.length<2);
+   const act=c.find(e=>/active|current|selected/.test(e.className)&&/^\\d+$/.test((e.innerText||'').trim()));
+   const n=act?String(+act.innerText.trim()+1):null;
+   const t=c.find(e=>n&&(e.innerText||'').trim()===n);
+   if(t){t.click(); return true} return false"""
+
+
+def _groups(text):
+  t = S._norm(text)
+  g = []
+  m = S.classify(t, S.MOBI_C)
+  if m:
+    g.append("MobiFone: " + ", ".join(m))
+  if not S._hits(t, S.HN_EXCLUDE_C):
+    h = S.classify(t, S.HN_C)
+    if h:
+      g.append("Hữu Nhân: " + ", ".join(h))
+  return " | ".join(g)
+
+
+def backfill_candidates(driver, skip):
+  """Tìm theo từ khóa, lấy gói trạng thái 'Có nhà thầu trúng thầu' khớp nhóm MobiFone/Hữu Nhân."""
+  wait = WebDriverWait(driver, 60)
+  out = {}
+  for kw in KQ_KEYWORDS:
+    if len(out) >= KQ_BACKFILL_MAX * 3:
+      break
+    try:
+      driver.get(S.URL)
+      S._wait_items(driver, wait)
+      time.sleep(2)
+      inp = driver.find_element(By.NAME, "keyword")
+      old = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+      inp.clear()
+      inp.send_keys(kw)
+      inp.send_keys(Keys.ENTER)
+      try:
+        WebDriverWait(driver, 30).until(EC.staleness_of(old[0]))
+      except Exception:
+        pass
+      S._wait_items(driver, wait)
+      time.sleep(3)
+      try:
+        sel = driver.find_element(By.XPATH, "//select[option[@value='50']]")
+        old = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+        Select(sel).select_by_value("50")
+        WebDriverWait(driver, 20).until(EC.staleness_of(old[0]))
+        S._wait_items(driver, wait)
+        time.sleep(2)
+      except Exception:
+        pass
+      n_kw = 0
+      for page in range(KQ_BACKFILL_PAGES):
+        items = driver.find_elements(By.CLASS_NAME, "content__body__left__item")
+        for it in items:
+          txt = it.text
+          if "Có nhà thầu trúng thầu" not in txt:
+            continue
+          row = S.parse_item(it, "TBMT")
+          code = row["Mã TBMT"]
+          if code in skip or code in out or code == "N/A":
+            continue
+          grp = _groups(f"{row['Tên gói thầu']} {row['Lĩnh vực']}")
+          if not grp:
+            continue
+          where = S._norm(f"{row.get('Địa điểm', '')} {row.get('Chủ đầu tư', '')}")
+          row.update({"_grp": grp, "Quảng Ngãi": "✅" if S._hits(where, S.QNG_C) else "", "_src": f"Tra cứu: {kw}"})
+          out[code] = row
+          n_kw += 1
+        if page + 1 >= KQ_BACKFILL_PAGES or not driver.execute_script(NEXT_JS):
+          break
+        try:
+          WebDriverWait(driver, 25).until(EC.staleness_of(items[0]))
+        except Exception:
+          pass
+        time.sleep(4)
+      print(f"   🔍 '{kw}': +{n_kw} gói có KQ phù hợp")
+    except Exception as e:
+      print(f"   ⚠️ Tra cứu '{kw}' lỗi: {e.__class__.__name__}")
+  rows = sorted(out.values(), key=lambda r: (bool(r.get("Quảng Ngãi")), S.parse_date(r.get("Ngày đăng")) or datetime(2000, 1, 1)),
+                reverse=True)
+  return rows[:KQ_BACKFILL_MAX]
+
+
+# ------------------------------------------------------------------------------
 # Đọc trang kết quả
 # ------------------------------------------------------------------------------
 TABLES_JS = """
@@ -323,7 +420,7 @@ def check_one(driver, row, n_debug):
       "Ngày phê duyệt KQ": _first(kb, ["Ngày phê duyệt", "Ngày ban hành quyết định", "Ngày quyết định"]),
       "Thời gian thực hiện HĐ": _first(kb, ["Thời gian thực hiện hợp đồng", "Thời gian thực hiện gói thầu"]),
       "Ngày phát hiện KQ": datetime.now().strftime("%d/%m/%Y %H:%M"),
-      "Link chi tiết": row["Link chi tiết"], "_winners": winners,
+      "Link chi tiết": row["Link chi tiết"], "Nguồn": row.get("_src", "Theo dõi gói đã lưu"), "_winners": winners,
   }
   dg = [{**g, "Mã TBMT": kq["Mã TBMT"], "Tên gói thầu": kq["Tên gói thầu"], "Chủ đầu tư": kq["Chủ đầu tư"],
          "Tỉnh/Địa điểm": kq["Tỉnh/Địa điểm"], "Nhà thầu trúng thầu": kq["Nhà thầu trúng thầu"],
@@ -429,12 +526,16 @@ def main():
   track = {r["Mã TBMT"]: r for r in _read_tab(sh, TAB_TRACK) if r.get("Mã TBMT")}
   cand = candidates(sh, done, track)
   todo = cand[:KQ_MAX]
-  print(f"🏆 Kết quả LCNT: {len(cand)} gói đủ điều kiện, kiểm tra {len(todo)} gói.")
+  print(f"🏆 Kết quả LCNT: {len(cand)} gói đã lưu đủ điều kiện, kiểm tra {len(todo)} gói.")
   new_kq, new_dg, stat, err = [], [], {}, ""
   driver = None
   try:
-    if todo:
-      driver = S.setup_driver()
+    driver = S.setup_driver()
+    if KQ_BACKFILL_MAX > 0 and len(todo) < KQ_MAX:
+      skip = done | {c for c, t in track.items() if t.get("Trạng thái") in ("Có kết quả", "Đã hủy")} | {r["Mã TBMT"] for r in todo}
+      bf = backfill_candidates(driver, skip)[: KQ_MAX - len(todo)]
+      print(f"🔍 Tra cứu bổ sung: {len(bf)} gói đã có kết quả, khớp nhóm MobiFone/Hữu Nhân.")
+      todo += bf
     for i, r in enumerate(todo, 1):
       code = r["Mã TBMT"]
       try:
