@@ -50,8 +50,10 @@ tab "Kết quả lựa chọn nhà thầu" thì ghi vào:
 | Nhật ký kết quả | Lịch sử mỗi lần chạy |
 
 Ngoài ra bot **tra cứu bổ sung** theo từ khóa (biến `KQ_KEYWORDS`, mặc định: chuyển đổi số, kênh truyền,
-phần mềm, máy tính, camera…) để lấy các gói đã "Có nhà thầu trúng thầu" khớp nhóm MobiFone/Hữu Nhân,
-kể cả gói bot chưa từng lưu (tối đa 40 gói/lần, cột "Nguồn" ghi từ khóa tra cứu).
+phần mềm, máy tính, camera…): tìm từ khóa → tab "Đã đóng thầu" → lọc "Có nhà thầu trúng thầu", đọc
+nhà thầu trúng, giá trúng, ngày phê duyệt ngay trên danh sách (2 trang × 50 gói mỗi từ khóa; lần đầu 8 trang),
+giữ gói khớp nhóm MobiFone/Hữu Nhân. 40 gói ưu tiên (Quảng Ngãi, MobiFone, hàng hóa) được mở trang chi tiết
+để lấy thêm giá gói thầu, tỷ lệ giảm giá, số QĐ và bảng đơn giá. Cột "Nguồn" ghi từ khóa tra cứu.
 
 Chạy ngay: Actions → Run workflow → nguon = `ketqua`.
 Kết quả LCNT là thông tin công khai; chỉ dùng làm giá tham chiếu, phân tích thị trường.
