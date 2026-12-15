@@ -41,6 +41,8 @@ KQ_TRACK_DAYS = 120     # theo dõi tối đa 120 ngày kể từ ngày đăng
 KQ_RECHECK_DAYS = 2     # gói chưa có KQ: kiểm tra lại sau 2 ngày
 DEBUG_SAVE = 5
 # Tra cứu bổ sung: tìm theo từ khóa các gói ĐÃ "Có nhà thầu trúng thầu" (kể cả gói bot chưa từng lưu)
+KQ_BUDGET_MIN = int(os.getenv("KQ_BUDGET_MIN", "28"))       # tổng thời gian tối đa (phút), quá thì dừng và ghi phần đã đọc
+T0 = time.time()
 KQ_DETAIL_MAX = int(os.getenv("KQ_DETAIL_MAX", "40"))       # số gói tra cứu được mở trang chi tiết (lấy đơn giá, giá gói, QĐ)
 KQ_BACKFILL_PAGES = int(os.getenv("KQ_BACKFILL_PAGES", "2"))  # số trang (50 gói/trang) mỗi từ khóa; lần đầu tự lấy 8 trang
 KQ_KEYWORDS = [k.strip() for k in os.getenv("KQ_KEYWORDS", (
@@ -150,6 +152,25 @@ def _insert_rows(sh, tab, headers, rows):
                  value_input_option="USER_ENTERED")
 
 
+MONEY_COLS = {TAB_KQ: ["Giá gói thầu (đ)", "Giá trúng thầu (đ)"],
+              TAB_DG: ["Đơn giá trúng thầu (đ)", "Thành tiền (đ)"],
+              TAB_NCC: ["Tổng giá trúng thầu (đ)"]}
+
+
+def format_money(sh):
+  import gspread
+  for tab, cols in MONEY_COLS.items():
+    try:
+      ws = sh.worksheet(tab)
+      h = ws.row_values(1)
+      for c in cols:
+        if c in h:
+          L = gspread.utils.rowcol_to_a1(1, h.index(c) + 1).rstrip("1")
+          ws.format(f"{L}2:{L}", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
+    except Exception as e:
+      print(f"   (không định dạng được {tab}: {e.__class__.__name__})")
+
+
 def already_ran_today(sh):
   import gspread
   try:
@@ -256,6 +277,9 @@ def backfill_candidates(driver, skip, pages):
   wait = WebDriverWait(driver, 60)
   out = {}
   for kw in KQ_KEYWORDS:
+    if time.time() - T0 > KQ_BUDGET_MIN * 60 * 0.6:
+      print("   ⏱ Hết thời gian dành cho tra cứu -> dừng, phần còn lại để lần sau.")
+      break
     try:
       driver.get(S.URL)
       S._wait_items(driver, wait)
@@ -474,7 +498,8 @@ def check_one(driver, row, n_debug):
 def build_suppliers(kq_rows):
   agg = {}
   for r in kq_rows:
-    names = [x.strip() for x in str(r.get("Nhà thầu trúng thầu", "")).split(";") if x.strip()]
+    names = [x.strip() for x in str(r.get("Nhà thầu trúng thầu", "")).split(";")
+             if x.strip() and not x.strip().startswith("(")]      # bỏ "(Có nhiều hơn một nhà thầu trúng thầu)"
     msts = [x.strip() for x in str(r.get("Mã số thuế / định danh", "")).split(";")]
     for i, nm in enumerate(names):
       k = _key(nm)
@@ -494,7 +519,9 @@ def build_suppliers(kq_rows):
       cdt = r.get("Chủ đầu tư", "")
       tinh = S.guess_tinh(r.get("Tỉnh/Địa điểm", ""), cdt) or ""
       a["dia"].append(tinh or cdt[:40])
-      a["nhom"] += [x.strip() for x in re.split(r"[|;,]", str(r.get("Nhóm (MobiFone / Hữu Nhân)", ""))) if x.strip()]
+      gtxt = str(r.get("Nhóm (MobiFone / Hữu Nhân)", ""))
+      a["nhom"] += [f"MobiFone: {g}" for g in S.MOBI_GROUPS if g in gtxt.split("Hữu Nhân:")[0]]
+      a["nhom"] += [f"Hữu Nhân: {g}" for g in S.HN_GROUPS if "Hữu Nhân:" in gtxt and g in gtxt.split("Hữu Nhân:")[1]]
       d = S.parse_date(r.get("Ngày phê duyệt KQ", "")) or S.parse_date(r.get("Ngày phát hiện KQ", ""))
       if d and (a["last"] is None or d > a["last"]):
         a["last"], a["last_goi"] = d, r.get("Tên gói thầu", "")[:120]
@@ -585,6 +612,10 @@ def main():
   try:
     driver = S.setup_driver()
     for i, r in enumerate(todo, 1):          # 1) gói đã lưu, quá hạn đóng thầu
+      if time.time() - T0 > KQ_BUDGET_MIN * 60 * 0.4:
+        print("   ⏱ Hết thời gian -> các gói còn lại kiểm tra lần sau.")
+        todo = todo[:i - 1]
+        break
       st, kq, dg, note = run_check(r)
       print(f"   [{i}/{len(todo)}] {r['Mã TBMT']}: {st} {note}")
       if kq:
@@ -599,7 +630,7 @@ def main():
                      S.parse_date(r.get("_ngay")) or datetime(2000, 1, 1))
     bf.sort(key=pri, reverse=True)
     for i, r in enumerate(bf, 1):
-      if i <= KQ_DETAIL_MAX:
+      if i <= KQ_DETAIL_MAX and time.time() - T0 < KQ_BUDGET_MIN * 60:
         st, kq, dg, note = run_check(r)
         if kq:
           kq["Nhà thầu trúng thầu"] = kq["Nhà thầu trúng thầu"] or r["_nt"]
@@ -634,6 +665,8 @@ def main():
   ws.insert_rows([[started, len(cand), len(todo), len(new_kq), len(new_dg),
                    (f"LỖI: {err} | " if err else "") + ", ".join(f"{k}: {v}" for k, v in stat.items())]],
                  row=2, value_input_option="USER_ENTERED")
+  if new_kq:
+    format_money(sh)
   notify(new_kq)
   print(f"🏁 KQ mới: {len(new_kq)} gói, {len(new_dg)} dòng đơn giá, nhà cung cấp: {len(sup)}")
 
