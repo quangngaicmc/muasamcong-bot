@@ -8,7 +8,7 @@ on:
   workflow_dispatch:   # chạy tay, hoặc do lịch ngoài (cron-job.org) gọi với nguon=lich
     inputs:
       nguon:
-        description: "Nguồn kích hoạt (tay | lich)"
+        description: "Nguồn kích hoạt (tay | lich | ketqua = chỉ chạy theo dõi kết quả trúng thầu)"
         required: false
         default: "tay"
 
@@ -22,7 +22,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       TZ: Asia/Ho_Chi_Minh
       GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
@@ -32,6 +32,8 @@ jobs:
       RUN_EVENT: ${{ (github.event_name == 'workflow_dispatch' && inputs.nguon != 'lich') && 'workflow_dispatch' || 'schedule' }}
       DAYS_BACK: "2"
       LIMIT_PAGES: "40"
+      KQ_FORCE: ${{ inputs.nguon == 'ketqua' && '1' || '' }}
+      KQ_MAX: "50"
     steps:
       - uses: actions/checkout@v4
 
@@ -44,7 +46,13 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Quét & đồng bộ Google Sheets
+        if: inputs.nguon != 'ketqua'
         run: python scraper.py
+
+      - name: Theo dõi kết quả trúng thầu (1 lần/ngày, từ 06:00)
+        if: always()
+        timeout-minutes: 30
+        run: python ketqua.py
 
       - name: Lưu file Excel / ảnh lỗi (giữ 7 ngày)
         if: always()

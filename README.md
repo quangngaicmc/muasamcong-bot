@@ -33,3 +33,21 @@ Gói mới chèn lên đầu sheet; cột "Quảng Ngãi" đánh dấu ✅ gói 
 pip install -r requirements.txt
 python scraper.py        # đặt credentials.json cạnh scraper.py
 ```
+
+
+## Theo dõi kết quả trúng thầu (ketqua.py)
+Mỗi ngày 1 lần (lần chạy đầu tiên từ 06:00), bot mở lại các gói TBMT / chào giá
+trong tab MobiFone và Hữu Nhân đã quá hạn đóng thầu ≥ 2 ngày (theo dõi tối đa 120 ngày,
+gói chưa có kết quả được kiểm tra lại sau 2 ngày, tối đa 50 gói/lần). Gói nào đã có
+tab "Kết quả lựa chọn nhà thầu" thì ghi vào:
+
+| Tab | Nội dung |
+|---|---|
+| Kết quả trúng thầu | Mỗi gói 1 dòng: nhà thầu trúng, MST, giá trúng, tỷ lệ giảm so với giá gói, QĐ phê duyệt |
+| Đơn giá trúng thầu | Gói hàng hóa: mỗi mặt hàng 1 dòng (tên, hãng, xuất xứ, ĐVT, khối lượng, đơn giá) |
+| Nhà cung cấp | Tổng hợp theo nhà thầu: số gói trúng, tổng giá trị, giảm giá bình quân, địa bàn, nhóm |
+| Theo dõi kết quả | Trạng thái kiểm tra từng gói |
+| Nhật ký kết quả | Lịch sử mỗi lần chạy |
+
+Chạy ngay: Actions → Run workflow → nguon = `ketqua`.
+Kết quả LCNT là thông tin công khai; chỉ dùng làm giá tham chiếu, phân tích thị trường.
