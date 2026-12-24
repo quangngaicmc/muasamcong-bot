@@ -128,11 +128,30 @@ def _read_tab(sh, tab):
   return [dict(zip(h, r + [""] * (len(h) - len(r)))) for r in vals[1:]]
 
 
+TEXT_COLS = ("Mã số thuế / định danh", "Số QĐ phê duyệt KQ", "Ký mã hiệu / Hãng")
+
+
+def _cell(r, c):
+  """Giữ nguyên dạng chữ cho mã số thuế, số QĐ... (Sheets tự bỏ số 0 đầu nếu để dạng số)."""
+  v = r.get(c, "")
+  if c in TEXT_COLS and isinstance(v, str) and re.fullmatch(r"\d+", v.strip() or "x"):
+    return "'" + v.strip()
+  return v
+
+
+def _fix_mst(v):
+  """Khôi phục số 0 đầu đã bị Sheets cắt mất: MST 10/13 số, CCCD 12 số."""
+  v = str(v).strip()
+  if re.fullmatch(r"\d{9}", v) or re.fullmatch(r"\d{11}", v):
+    return "0" + v
+  return v
+
+
 def _write_tab(sh, tab, headers, rows):
   """Ghi đè cả tab (dùng cho tab tổng hợp / theo dõi, dữ liệu nhỏ)."""
   ws = S.get_ws(sh, tab, len(headers))
   ws.clear()
-  values = [headers] + [[r.get(c, "") for c in headers] for r in rows]
+  values = [headers] + [[_cell(r, c) for c in headers] for r in rows]
   if ws.row_count < len(values) + 5:
     ws.add_rows(len(values) + 5 - ws.row_count)
   ws.update(values=values, range_name="A1", value_input_option="USER_ENTERED")
@@ -148,7 +167,7 @@ def _insert_rows(sh, tab, headers, rows):
     ws.update(values=[headers], range_name="A1")
     ws.format("1:1", {"textFormat": {"bold": True}})
     ws.freeze(rows=1)
-  ws.insert_rows([[r.get(c, "") for c in headers] for r in rows], row=2,
+  ws.insert_rows([[_cell(r, c) for c in headers] for r in rows], row=2,
                  value_input_option="USER_ENTERED")
 
 
@@ -500,7 +519,7 @@ def build_suppliers(kq_rows):
   for r in kq_rows:
     names = [x.strip() for x in str(r.get("Nhà thầu trúng thầu", "")).split(";")
              if x.strip() and not x.strip().startswith("(")]      # bỏ "(Có nhiều hơn một nhà thầu trúng thầu)"
-    msts = [x.strip() for x in str(r.get("Mã số thuế / định danh", "")).split(";")]
+    msts = [_fix_mst(x) for x in str(r.get("Mã số thuế / định danh", "")).split(";")]
     for i, nm in enumerate(names):
       k = _key(nm)
       a = agg.setdefault(k, {"Nhà thầu": nm, "Mã số thuế / định danh": "", "n": 0, "tong": 0,
