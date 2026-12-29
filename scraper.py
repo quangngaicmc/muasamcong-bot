@@ -942,14 +942,18 @@ def _fmt_item(i, r, extra_key):
   elif r.get("Loại") != "KHLCNT":
     han = f"Hạn: {han}"
   hot = "🔥 " if r.get("_hot") else ""
+  if isinstance(extra_key, (list, tuple)):          # gói chung: hiện cả nhóm MobiFone và ngành Hữu Nhân
+    tags = "".join(f"\n   {ic} {_esc(r.get(k))[:120]}" for ic, k in extra_key if r.get(k))
+  else:
+    tags = f"\n   🏷 {_esc(r.get(extra_key))[:120]}"
   ct = r.get(DETAIL_KEY, "")
   ct_line = f"\n   📄 {_esc(ct)[:300]}" if ct and r.get("Loại") == "KHLCNT" else ""
   noi = f" – {_esc(r.get('Địa điểm'))[:40]}" if r.get("Địa điểm") and r.get("Loại") in ("YCBG", "KHLCNT") else ""
   dt = f" | 💰 {_esc(r.get('Dự toán'))}" if r.get("Dự toán") else ""
   return (f"{i}. {hot}{qng}<b>{loai}</b>{title}\n"
           f"   🏛 {_esc(r.get('Chủ đầu tư'))[:90]}{noi}\n"
-          f"   ⏰ {_esc(han)}{dt} | {r.get('Điểm phù hợp', '')}{ct_line}\n"
-          f"   🏷 {_esc(r.get(extra_key))[:120]}")
+          f"   ⏰ {_esc(han)}{dt} | {r.get('Điểm phù hợp', '')}{ct_line}"
+          f"{tags}")
 
 
 def _section(title, rows, extra_key):
@@ -1019,11 +1023,24 @@ def notify_telegram(new_mobi, new_hn, n_all, error=None):
       blocks = [f"✅ <b>Bot muasamcong hoạt động bình thường</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
                 f"Lần quét này có {n_all} gói mới, chưa có gói MobiFone/Hữu Nhân mới."]
     else:
+      # Gói khớp cả MobiFone và Hữu Nhân -> gộp vào 1 mục, không nhắn 2 lần
+      hn_by = {(r.get("Loại"), r.get("Mã TBMT")): r for r in new_hn}
+      both, only_mobi = [], []
+      for r in new_mobi:
+        h = hn_by.pop((r.get("Loại"), r.get("Mã TBMT")), None)
+        if h:
+          both.append({**h, **r, "Ngành nghề Hữu Nhân (mã ngành)": h.get("Ngành nghề Hữu Nhân (mã ngành)", "")})
+        else:
+          only_mobi.append(r)
+      only_hn = list(hn_by.values())
       blocks = [f"📢 <b>GÓI THẦU MỚI</b> – {datetime.now():%H:%M %d/%m/%Y}\n"
-                f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}\n"
+                f"Tổng gói mới: {n_all} | MobiFone: {len(new_mobi)} | Hữu Nhân: {len(new_hn)}"
+                f" (chung {len(both)})\n"
                 "📍 = Quảng Ngãi · 🔥 = có gói chỉ định thầu · [YCBG] = yêu cầu báo giá · [KẾ HOẠCH] = KHLCNT"]
-      blocks += _section("📱 MOBIFONE", new_mobi, "Nhóm giải pháp MobiFone")
-      blocks += _section("🛠 HỮU NHÂN", new_hn, "Ngành nghề Hữu Nhân (mã ngành)")
+      blocks += _section("🤝 CẢ MOBIFONE & HỮU NHÂN", both,
+                         [("📱", "Nhóm giải pháp MobiFone"), ("🛠", "Ngành nghề Hữu Nhân (mã ngành)")])
+      blocks += _section("📱 CHỈ MOBIFONE", only_mobi, "Nhóm giải pháp MobiFone")
+      blocks += _section("🛠 CHỈ HỮU NHÂN", only_hn, "Ngành nghề Hữu Nhân (mã ngành)")
     # Ghép thành các tin nhắn <= 4000 ký tự
     # Telegram giới hạn 4096 ký tự HIỂN THỊ (link trong thẻ <a> không tính)
     vis = lambda t: len(re.sub(r"<[^>]+>", "", t))
